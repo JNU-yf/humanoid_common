@@ -31,6 +31,7 @@ namespace policy_adapter {
 struct SonicPlannerConfig {
     bool enabled = false;
     std::string model_path;
+    std::vector<std::string> exposed_outputs;
     rl_policy::InferenceRuntimeConfig runtime;
     robot_base::ThreadLoop thread = robot_base::ThreadLoop::Background("motion_planner");
     double output_fps = 50.0;

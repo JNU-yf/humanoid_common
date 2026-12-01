@@ -148,6 +148,10 @@ rl_policy::PolicyExecutorConfig BuildPlannerPolicyConfig(
     output.name = "num_pred_frames";
     output.target = rl_policy::ModelOutputTarget::EXPOSE;
     policy.model_io.outputs.push_back(output);
+    for (const auto &name : config.exposed_outputs) {
+        output.name = name;
+        policy.model_io.outputs.push_back(output);
+    }
     return policy;
 }
 
@@ -190,6 +194,8 @@ SonicPlannerConfig LoadSonicPlannerConfig(const robot_base::YamlFile &yaml,
     SonicPlannerConfig config;
     config.enabled = true;
     config.model_path = std::filesystem::weakly_canonical(model_path).string();
+    config.exposed_outputs = yaml.Read<std::vector<std::string>>(
+        base + ".exposed_outputs").value_or(std::vector<std::string>{});
     const std::string runtime = base + ".runtime";
     config.runtime.provider = yaml.Read<std::string>(runtime + ".provider").value_or("cpu");
     config.runtime.threads = yaml.Read<int>(runtime + ".threads").value_or(2);
