@@ -64,6 +64,8 @@ rl_policy:
           # auto_planner: sonic_planner   # 可选：进入 RL 后自动启动
 ```
 
+SONIC 的 `exposed_outputs` 可声明模型的附加输出，供诊断读取，不参与轨迹控制。
+
 | `motion_planners.<名字>` 字段 | 默认 | 含义 |
 | --- | --- | --- |
 | `type` | 必填 | 规划器类型；未注册时配置加载失败，错误信息列出已注册的类型 |
