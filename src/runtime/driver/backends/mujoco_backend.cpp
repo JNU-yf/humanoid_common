@@ -15,8 +15,9 @@
 #include <vector>
 
 #include "driver_backend.h"
-#ifdef HAS_HIKING_SIM_DEPTH
+#ifdef HAS_SIM_DEPTH
 #include "depth/mujoco_depth_publisher.h"
+#include "depth/depth_profile_loader.h"
 #endif
 #include "mujoco_sim.h"
 
@@ -48,9 +49,12 @@ public:
         simulator_ = std::make_unique<mujoco_sim::Simulator>(yaml_path, robot_name, num_dof,
             scene_path, default_joint_pos, kp, kd, true);
         const auto sim_depth = yaml_file.Read<std::string>("simulation.mujoco.depth_endpoint");
-        if (sim_depth || yaml_file.Read<bool>("perception.depth.publish_sim").value_or(false)) {
-#ifdef HAS_HIKING_SIM_DEPTH
+        const auto source = yaml_file.Read<std::string>("simulation.mujoco.depth_stream").value_or("perception.depth");
+        if (sim_depth || yaml_file.Read<bool>(source + ".publish_sim").value_or(false)) {
+#ifdef HAS_SIM_DEPTH
             perception::SimDepthConfig config;
+            config.profile = perception::depth::LoadProfile(yaml_file, source);
+            config.robot_root = yaml_file.Read<std::string>(source + ".robot_root").value();
             config.preview_endpoint = yaml_file.Read<std::string>("simulation.mujoco.preview_endpoint").value_or("");
             const std::string base = "simulation.mujoco.depth.";
             config.fps = yaml_file.Read<double>(base + "fps").value_or(config.fps);
@@ -72,7 +76,7 @@ public:
             config.noise_std_m = yaml_file.Read<double>(defects + "noise_std_m").value_or(config.noise_std_m);
             config.Validate();
             depth_ = std::make_unique<perception::MujocoDepthPublisher>(
-                sim_depth.value_or(yaml_file.Read<std::string>("perception.depth.endpoint")
+                sim_depth.value_or(yaml_file.Read<std::string>(source + ".endpoint")
                     .value_or("tcp://127.0.0.1:5560")), config);
             simulator_->SetObserveCallback([this](const auto &state, const auto &frame) {
                 depth_->Observe(state.time, frame.model, frame.data);
@@ -148,7 +152,7 @@ public:
 
 private:
     std::unique_ptr<mujoco_sim::Simulator> simulator_;
-#ifdef HAS_HIKING_SIM_DEPTH
+#ifdef HAS_SIM_DEPTH
     std::unique_ptr<perception::MujocoDepthPublisher> depth_;
 #endif
 };

@@ -7,7 +7,7 @@
  */
 
 #include "policy_adapter.h"
-#include "hiking_policy_adapter.h"
+#include "perceptive_policy_adapter.h"
 
 #include "joint_trajectory_policy_adapter.h"
 #include "stance_motion_policy_adapter.h"
@@ -2520,6 +2520,21 @@ Config LoadConfig(const std::string &yaml_path,
     std::string adapter_base = policy_base + ".policy_adapter";
 
     Config config;
+    if (yaml.Contains(policy_base + ".perception_input")) {
+        auto &p = config.perceptive;
+        p.config_path = yaml_path;
+        p.robot_dir = robot_dir;
+        p.adapter_base = policy_base + ".perception_input";
+        p.stream = yaml.Read<std::string>(p.adapter_base + ".stream").value();
+        p.endpoint = yaml.Read<std::string>(p.stream + ".endpoint").value();
+        p.clock = yaml.Read<std::string>(p.stream + ".clock").value();
+        p.timeout_s = yaml.Read<double>(p.stream + ".timeout_s").value();
+        p.dt = yaml.Read<double>("rl_policy.rl_dt").value_or(.02) *
+            yaml.Read<int>(policy_base + ".infer_decimation").value_or(1);
+        const double expected = yaml.Read<double>(p.adapter_base + ".frequency_hz").value();
+        if (!std::isfinite(expected) || expected <= 0 || !std::isfinite(p.dt) || std::abs(p.dt * expected - 1) > 1e-6)
+            throw std::runtime_error("perceptive policy frequency differs from the configured inference rate");
+    }
     auto type = yaml.Read<std::string>(adapter_base + ".type");
     if (!type) {
         // 兼容迁移期间已有的 tracker 节点。
@@ -2533,21 +2548,6 @@ Config LoadConfig(const std::string &yaml_path,
                 yaml.Read<std::string>(adapter_base + ".auto_planner"))) {
             throw std::runtime_error("[policy_adapter] " + adapter_base +
                 ".planners 只用于跟踪类 adapter（sonic、supermimic）");
-        }
-        if (config.type == "hiking") {
-            const double rl_dt = yaml.Read<double>("rl_policy.rl_dt").value_or(.02);
-            const int decimation = yaml.Read<int>(policy_base + ".infer_decimation").value_or(1);
-            if (!std::isfinite(rl_dt) || decimation < 1 || std::abs(rl_dt * decimation - .02) > 1e-8)
-                throw std::runtime_error("Hiking requires a 50 Hz inference rate");
-            config.hiking.encoder = ResolvePath(robot_dir, yaml.Read<std::string>(adapter_base + ".encoder_path").value()).string();
-            config.hiking.encoder_sha256 = yaml.Read<std::string>(adapter_base + ".encoder_sha256").value();
-            config.hiking.actor_sha256 = yaml.Read<std::string>(adapter_base + ".actor_sha256").value();
-            const auto signs = yaml.Read<std::vector<double>>(adapter_base + ".joint_signs").value();
-            config.hiking.joint_signs.assign(signs.begin(), signs.end());
-            config.hiking.endpoint = yaml.Read<std::string>("perception.depth.endpoint").value_or("tcp://127.0.0.1:5560");
-            config.hiking.clock = yaml.Read<std::string>("perception.depth.clock").value_or("sim");
-            config.hiking.timeout_s = yaml.Read<double>("perception.depth.timeout_s").value_or(.2);
-            return config;
         }
         if (config.type == "supermimic") {
             config.supermimic = LoadSupermimicConfig(yaml_path, adapter_base);
@@ -2816,19 +2816,9 @@ Config LoadConfig(const std::string &yaml_path,
     return config;
 }
 
-std::unique_ptr<PolicyAdapter> Create(
-    const Config &config,
+static std::unique_ptr<PolicyAdapter> CreateBehavior(const Config &config,
     const rl_policy::PolicyExecutorConfig &policy_config) {
-    if (!config.Enabled()) {
-        return nullptr;
-    }
-    if (config.type == "hiking") {
-#ifdef HAS_HIKING_POLICY
-        return CreateHikingPolicyAdapter(config, policy_config);
-#else
-        throw std::runtime_error("perceptive locomotion disabled in this build");
-#endif
-    }
+    if (config.type.empty()) return nullptr;
     if (config.type == "supermimic") {
         return std::make_unique<SupermimicPolicyAdapter>(config, policy_config);
     }
@@ -2868,5 +2858,14 @@ std::unique_ptr<PolicyAdapter> Create(
         "[policy_adapter] 不支持的 type: " + config.type);
 }
 
+std::unique_ptr<PolicyAdapter> Create(const Config &config, const rl_policy::PolicyExecutorConfig &policy_config) {
+    auto behavior = CreateBehavior(config, policy_config);
+    if (!config.HasPerception()) return behavior;
+#ifdef HAS_PERCEPTIVE_POLICY
+    return CreatePerceptivePolicyAdapter(config, policy_config, std::move(behavior));
+#else
+    throw std::runtime_error("perception_input is disabled in this build");
+#endif
+}
 }  // namespace policy_adapter
 }  // namespace behavior_manager

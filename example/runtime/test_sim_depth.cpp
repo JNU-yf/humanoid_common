@@ -6,7 +6,7 @@
  */
 #include "depth/sim_depth.h"
 #include "depth/depth_frame.h"
-#include "hiking_depth.h"
+#include "depth_fixture.h"
 
 #include <algorithm>
 #include <cassert>
@@ -19,6 +19,7 @@
 namespace {
 perception::SimDepthConfig Clean() {
     perception::SimDepthConfig config;
+    config.profile = depth_fixture::Recipe().profile;
     config.enabled = true;
     config.random_hole_probability = 0;
     config.patch_count = 0;
@@ -44,7 +45,7 @@ void CheckRate() {
 }
 
 void CheckMasks() {
-    const std::vector<float> raw(perception::depth::kPixels, 1);
+    const std::vector<float> raw(depth_fixture::kPixels, 1);
     auto config = Clean();
     config.enabled = false;
     config.random_hole_probability = 1;
@@ -56,17 +57,17 @@ void CheckMasks() {
     config.enabled = true;
     perception::SimDepthDegrader all_holes(config);
     all_holes.Apply(frame);
-    assert(std::count(frame.begin(), frame.end(), 0.f) == perception::depth::kPixels);
+    assert(std::count(frame.begin(), frame.end(), 0.f) == depth_fixture::kPixels);
     perception::Frame packet;
     packet.clock = "sim";
     packet.time = 1;
     packet.session = "synthetic-test";
     packet.values = frame;
-    const auto bytes = perception::depth::Encode(packet);
-    const auto decoded = perception::depth::Decode(bytes.data(), bytes.size());
+    const auto bytes = perception::depth::Encode(packet, config.profile);
+    const auto decoded = perception::depth::Decode(bytes.data(), bytes.size(), config.profile);
     assert(decoded.time == 1 && decoded.clock == "sim" && decoded.values == frame);
     // An entirely missing image has no measured surface to inpaint from.
-    const auto processed = behavior_manager::policy_adapter::hiking_depth::Preprocess(frame);
+    const auto processed = perception::depth::Preprocess(frame, depth_fixture::Recipe());
     for (float d : processed) assert(d == 0.f);
 
     config.random_hole_probability = .1;
@@ -114,7 +115,7 @@ void CheckEdgesAndNoise() {
     for (int width = 1; width <= 2; ++width) {
         config.edge_width_px = width;
         perception::SimDepthDegrader edges(config);
-        std::vector<float> frame(perception::depth::kPixels, 1);
+        std::vector<float> frame(depth_fixture::kPixels, 1);
         for (int y = 0; y < 36; ++y)
             for (int x = 32; x < 64; ++x) frame[y * 64 + x] = 2;
         edges.Apply(frame);
@@ -127,7 +128,7 @@ void CheckEdgesAndNoise() {
     config = Clean();
     config.noise_std_m = .01;
     perception::SimDepthDegrader noise(config);
-    std::vector<float> frame(perception::depth::kPixels, 1);
+    std::vector<float> frame(depth_fixture::kPixels, 1);
     frame[0] = 0; frame[1] = std::numeric_limits<float>::quiet_NaN(); frame[2] = -1;
     noise.Apply(frame);
     assert(frame[0] == 0 && frame[1] == 0 && frame[2] == 0);

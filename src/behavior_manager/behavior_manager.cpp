@@ -165,11 +165,14 @@ PreparedPolicyStates PreparePolicyStates(
         const std::vector<double> &zero_kd,
         std::atomic<double> *rl_freq_hz) {
     RLConfig config = LoadRLStateConfig(config_path, policy_name, robot_dir);
-    if (config.policy_adapter.type == "hiking" && environment == robot_base::RuntimeEnvironment::SIMULATION) {
-        const auto endpoint = robot_base::YamlFile::Load(config_path).Read<std::string>("simulation.mujoco.depth_endpoint");
-        if (endpoint) {
-            config.policy_adapter.hiking.endpoint = *endpoint;
-            config.policy_adapter.hiking.clock = "sim";
+    if (config.policy_adapter.HasPerception() && environment == robot_base::RuntimeEnvironment::SIMULATION) {
+        const auto yaml = robot_base::YamlFile::Load(config_path);
+        const auto &source = config.policy_adapter.perceptive.stream;
+        const bool local = yaml.Read<std::string>("simulation.mujoco.depth_stream").value_or("perception.depth") == source;
+        const auto endpoint = yaml.Read<std::string>(local ? "simulation.mujoco.depth_endpoint" : source + ".sim_endpoint");
+        if (endpoint || (local && yaml.Read<bool>(source + ".publish_sim").value_or(false))) {
+            if (endpoint) config.policy_adapter.perceptive.endpoint = *endpoint;
+            config.policy_adapter.perceptive.clock = "sim";
         }
     }
     config.infer_thread_cfg = infer_thread_cfg;

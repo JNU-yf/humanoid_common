@@ -72,12 +72,12 @@ class MujocoDepthPublisher::Impl {
             if (model) {
                 // Adapt only our private rendering copy. The simulator continues
                 // to use the unmodified SDK robot, including its native contacts.
-                const int camera = mj_name2id(model, mjOBJ_CAMERA, "rgbd_camera");
-                const int pelvis = mj_name2id(model, mjOBJ_BODY, "pelvis");
+                const int camera = mj_name2id(model, mjOBJ_CAMERA, config.profile.camera.c_str());
+                const int pelvis = mj_name2id(model, mjOBJ_BODY, config.robot_root.c_str());
                 if (camera < 0 || pelvis < 0)
-                    throw std::runtime_error("scene lacks SDK rgbd_camera or pelvis");
+                    throw std::runtime_error("scene lacks configured camera or robot root");
                 const double xml_fovy = model->cam_fovy[camera];
-                model->cam_fovy[camera] = 58.29;
+                model->cam_fovy[camera] = config.profile.fovy;
                 for (int i = 0; i < model->ngeom; ++i) {
                     if (model->body_rootid[model->geom_bodyid[i]] != pelvis)
                         continue;
@@ -87,7 +87,7 @@ class MujocoDepthPublisher::Impl {
                 }
                 runtime_logging::Log(runtime_logging::Level::kInfo,
                     "[depth publisher] SDK camera XML FOV=" + std::to_string(xml_fovy) +
-                    " deg; offscreen FOV=58.29 deg; SDK physics unchanged", false);
+                    " deg; offscreen FOV=" + std::to_string(config.profile.fovy), false);
                 runtime_logging::Log(runtime_logging::Level::kInfo,
                     "[depth publisher] FPS=" + std::to_string(config.fps) +
                     "; simulated latency_s=" + std::to_string(config.latency_s) +
@@ -133,6 +133,7 @@ class MujocoDepthPublisher::Impl {
             id << std::chrono::steady_clock::now().time_since_epoch().count();
             uint64_t sequence = 0;
             bool ready = false;
+            std::vector<float> zbuffer;
             while (true) {
                 std::unique_lock<std::mutex> lock(mutex);
                 if (stop)
@@ -145,7 +146,7 @@ class MujocoDepthPublisher::Impl {
                     delayed.clear();
                 }
                 while (!delayed.empty() && observed + 1e-9 >= delayed.front().time + config.latency_s) {
-                    const auto packet = depth::Encode(delayed.front());
+                    const auto packet = depth::Encode(delayed.front(), config.profile);
                     publisher.Send(packet);
                     delayed.pop_front();
                 }
@@ -156,25 +157,25 @@ class MujocoDepthPublisher::Impl {
                     });
                     continue;
                 }
-                const int camera = mj_name2id(model, mjOBJ_CAMERA, "rgbd_camera");
+                const int camera = mj_name2id(model, mjOBJ_CAMERA, config.profile.camera.c_str());
                 if (camera < 0)
-                    throw std::runtime_error("scene lacks SDK rgbd_camera");
-                const double pos[3] = {.0576235, .01753, .42987};
+                    throw std::runtime_error("scene lacks configured camera");
+                const auto &pos = config.profile.position;
                 for (int i = 0; i < 3; ++i)
                     if (std::abs(model->cam_pos[camera * 3 + i] - pos[i]) > 1e-8)
                         throw std::runtime_error("scene camera is not SDK pose");
-                if (std::abs(model->cam_fovy[camera] - 58.29) > 1e-6)
+                if (std::abs(model->cam_fovy[camera] - config.profile.fovy) > 1e-6)
                     throw std::runtime_error("scene camera FOV mismatch");
                 mjtNum matrix[9];
                 mju_quat2Mat(matrix, model->cam_quat + camera * 4);
-                const double axes[6] = {0, -1, 0, .738455340625884, 0, .674302387583723};
+                const auto &axes = config.profile.axes;
                 for (int i = 0; i < 3; ++i)
                     for (int j = 0; j < 2; ++j)
                         if (std::abs(matrix[i * 3 + j] - axes[j * 3 + i]) > 1e-8)
                             throw std::runtime_error("scene camera rotation mismatch");
-                const int torso = mj_name2id(model, mjOBJ_BODY, "torso_link");
+                const int torso = mj_name2id(model, mjOBJ_BODY, config.profile.body.c_str());
                 if (torso < 0 || model->cam_bodyid[camera] != torso)
-                    throw std::runtime_error("scene camera must attach to torso_link");
+                    throw std::runtime_error("camera is attached to the wrong body");
                 const bool warming_up = !ready;
                 if (!ready) {
                     auto platform = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(
@@ -196,13 +197,13 @@ class MujocoDepthPublisher::Impl {
                         EGL_DEPTH_SIZE,
                         24,
                         EGL_NONE};
-                    EGLConfig config;
+                    EGLConfig egl_config;
                     EGLint n = 0;
-                    if (!eglChooseConfig(display, attribs, &config, 1, &n) || !n)
+                    if (!eglChooseConfig(display, attribs, &egl_config, 1, &n) || !n)
                         throw std::runtime_error("EGL config missing");
-                    const EGLint pbuffer[] = {EGL_WIDTH, 64, EGL_HEIGHT, 36, EGL_NONE};
-                    surface = eglCreatePbufferSurface(display, config, pbuffer);
-                    gl = eglCreateContext(display, config, EGL_NO_CONTEXT, nullptr);
+                    const EGLint pbuffer[] = {EGL_WIDTH, config.profile.width, EGL_HEIGHT, config.profile.height, EGL_NONE};
+                    surface = eglCreatePbufferSurface(display, egl_config, pbuffer);
+                    gl = eglCreateContext(display, egl_config, EGL_NO_CONTEXT, nullptr);
                     if (!eglMakeCurrent(display, surface, surface, gl))
                         throw std::runtime_error("EGL context failed");
                     mjv_makeScene(model, &scene, 2000);
@@ -223,10 +224,13 @@ class MujocoDepthPublisher::Impl {
                 view.fixedcamid = camera;
                 mjv_updateScene(model, snapshot, &options, nullptr, &view, mjCAT_ALL, &scene);
                 scene.flags[mjRND_SHADOW] = scene.flags[mjRND_REFLECTION] = 0;
-                mjrRect viewport{0, 0, 64, 36};
+                const int width_px = config.profile.width, height_px = config.profile.height;
+                mjrRect viewport{0, 0, width_px, height_px};
+                if (render.offWidth < width_px || render.offHeight < height_px)
+                    mjr_resizeOffscreen(width_px, height_px, &render);
                 mjr_render(viewport, &scene, &render);
-                float zbuffer[depth::kPixels];
-                mjr_readPixels(nullptr, zbuffer, viewport, &render);
+                zbuffer.resize(width_px * height_px);
+                mjr_readPixels(nullptr, zbuffer.data(), viewport, &render);
                 if (warming_up) {
                     // EGL setup and the first draw may compile shaders for
                     // hundreds of ms. Never publish this stale first snapshot.
@@ -242,13 +246,13 @@ class MujocoDepthPublisher::Impl {
                 frame.clock = "sim";
                 frame.sequence = ++sequence;
                 frame.session = id.str() + "-" + std::to_string(epoch);
-                frame.values.resize(depth::kPixels);
-                for (int y = 0; y < 36; ++y)
-                    for (int x = 0; x < 64; ++x) {
-                        const float z = zbuffer[(35 - y) * 64 + x];
+                frame.values.resize(zbuffer.size());
+                for (int y = 0; y < height_px; ++y)
+                    for (int x = 0; x < width_px; ++x) {
+                        const float z = zbuffer[(height_px - 1 - y) * width_px + x];
                         // MuJoCo >=3.2 offscreen contexts use reverse-Z depth mapping.
                         const double distance = near * far / (near + double(z) * (far - near));
-                        frame.values[y * 64 + x] =
+                        frame.values[y * width_px + x] =
                             (!std::isfinite(distance) || distance >= .99 * far) ? 0 : distance;
                     }
                 if (applied_epoch != epoch) {
@@ -260,7 +264,7 @@ class MujocoDepthPublisher::Impl {
                 // The existing depth-only endpoint and its packet layout stay unchanged.
                 if (want_preview) {
                     constexpr int width = 320, height = 180;
-                    auto packet = depth::Encode(frame);
+                    auto packet = depth::Encode(frame, config.profile);
                     const auto offset = packet.size();
                     packet.resize(offset + width * height * 3);
                     if (render.offWidth < width || render.offHeight < height)
@@ -273,7 +277,7 @@ class MujocoDepthPublisher::Impl {
                 if (last_report < 0 || frame.time - last_report >= 1) {
                     const auto holes = std::count(frame.values.begin(), frame.values.end(), 0.f);
                     runtime_logging::Log(runtime_logging::Level::kInfo,
-                        "[depth publisher] raw invalid=" + std::to_string(100.0 * holes / depth::kPixels) +
+                        "[depth publisher] raw invalid=" + std::to_string(100.0 * holes / frame.values.size()) +
                         "%; capture_time=" + std::to_string(frame.time), false);
                     last_report = frame.time;
                 }

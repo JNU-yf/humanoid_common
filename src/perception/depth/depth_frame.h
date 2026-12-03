@@ -7,10 +7,10 @@
 #ifndef DEPTH_FRAME_H
 #define DEPTH_FRAME_H
 #include "frame_stream.h"
+#include "depth_config.h"
 
 namespace perception::depth {
-constexpr int kWidth = 64, kHeight = 36, kPixels = kWidth * kHeight;
-Packet Encode(const Frame &frame);
-Frame Decode(const void *data, size_t size);
+Packet Encode(const Frame &frame, const Profile &profile);
+Frame Decode(const void *data, size_t size, const Profile &profile);
 }  // namespace perception::depth
 #endif  // DEPTH_FRAME_H

@@ -7,6 +7,7 @@
 #ifndef SIM_DEPTH_H
 #define SIM_DEPTH_H
 
+#include "depth_config.h"
 #include <cstdint>
 #include <random>
 #include <string>
@@ -14,7 +15,8 @@
 
 namespace perception {
 struct SimDepthConfig {
-    std::string preview_endpoint;
+    depth::Profile profile;
+    std::string preview_endpoint, robot_root;
     double fps = 30;
     double latency_s = 0;
     bool enabled = false;
@@ -42,7 +44,7 @@ private:
     double period_, next_ = -1, last_ = -1;
 };
 
-// Synthetic stress inputs at the published 64x36 resolution, before preprocessing.
+// Synthetic stress inputs at the configured camera resolution, before preprocessing.
 // Missing depth remains zero; the control receiver decides how to handle it.
 class SimDepthDegrader {
 public:

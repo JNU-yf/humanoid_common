@@ -6,7 +6,7 @@
  */
 #include "depth/depth_frame.h"
 #include "height_map/height_map.h"
-#include "hiking_depth.h"
+#include "depth_fixture.h"
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -25,7 +25,6 @@ using perception::FrameReceiver;
 using perception::height_map::Geometry;
 namespace depth = perception::depth;
 namespace grid = perception::height_map;
-namespace hiking = behavior_manager::policy_adapter::hiking_depth;
 
 template<typename Predicate>
 void Wait(Predicate done) {
@@ -64,7 +63,7 @@ void CheckElevation(void *ctx, const std::string &endpoint) {
     pub.Send(grid::Encode(f, wrong));
     Wait([&] { return sub.Status()["rejected"] == 2; });
     assert(!sub.Read(1.05, "sim", {}, &values).error.empty() && values.size() == 12);
-    pub.Send(depth::Encode({{1, 1, "camera", "sim"}, std::vector<float>(depth::kPixels, 1)}));
+    pub.Send(depth::Encode({{1, 1, "camera", "sim"}, std::vector<float>(depth_fixture::kPixels, 1)}, depth_fixture::Recipe().profile));
     Wait([&] { return sub.Status()["rejected"] == 3; });
     f = {{0, 0, "restart", "robot"}, {1, 2, 3, 4, 5, 6}};
     pub.Send(grid::Encode(f, geometry));
@@ -75,15 +74,15 @@ void CheckElevation(void *ctx, const std::string &endpoint) {
 
 void CheckHiking(void *ctx, const std::string &endpoint) {
     FramePublisher pub(ctx, endpoint);
-    hiking::Input input(endpoint, .2);
+    depth::Input input(endpoint, .2, depth_fixture::Recipe());
     Wait([&] { return pub.HasSubscribers(); });
-    Frame f{{0, 0, "camera", "robot"}, std::vector<float>(depth::kPixels)};
+    Frame f{{0, 0, "camera", "robot"}, std::vector<float>(depth_fixture::kPixels)};
     const auto send = [&](int tick) {
         f.time = tick * .1;
         ++f.sequence;
         const float raw = 1.f + .1f * tick;
         std::fill(f.values.begin(), f.values.end(), raw);
-        pub.Send(depth::Encode(f));
+        pub.Send(depth::Encode(f, depth_fixture::Recipe().profile));
         Wait([&] { return input.Status()["frames"] == f.sequence; });
     };
     for (int i = 0; i < 7; ++i) send(i);
@@ -91,9 +90,9 @@ void CheckHiking(void *ctx, const std::string &endpoint) {
     send(7);
     assert(input.PrimeHeldInput(.7, "robot").empty());
     const auto last = input.Observe(.7, "robot", false).stack;
-    assert(last.size() == hiking::kStack);
+    assert(last.size() == 8 * depth_fixture::kFrame);
     for (int i = 0; i < 8; ++i)
-        assert(std::abs(last[i * hiking::kFrame] - (1.f + .1f * i) / 2.5f) < 1e-5f);
+        assert(std::abs(last[i * depth_fixture::kFrame] - (1.f + .1f * i) / 2.5f) < 1e-5f);
     Wait([&] { return input.Observe(.7, "robot", true).frame_age_s > .2f; });
     const auto held = input.Observe(.7, "robot", true);
     assert(held.stack == last && held.history_delay_s > .2f);
