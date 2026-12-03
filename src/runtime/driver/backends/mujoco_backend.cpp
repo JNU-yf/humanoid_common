@@ -79,6 +79,7 @@ public:
             depth_ = std::make_unique<perception::MujocoDepthPublisher>(
                 sim_depth.value_or(yaml_file.Read<std::string>(source + ".endpoint")
                     .value_or("tcp://127.0.0.1:5560")), config);
+            prepare_depth_ = true;
 #else
             runtime_logging::Log(runtime_logging::Level::kWarning,
                 "Simulation depth output unavailable in this build; continuing without depth", false);
@@ -89,7 +90,11 @@ public:
             colors_.push_back(std::make_unique<perception::MujocoCameraPublisher>(std::move(camera)));
         if (depth_ || !colors_.empty()) {
             simulator_->SetObserveCallback([this](const auto &state, const auto &frame) {
-                if (depth_) depth_->Observe(state.time, frame.model, frame.data);
+                if (prepare_depth_) {
+                    depth_->Prepare(frame.model);
+                    prepare_depth_ = false;
+                }
+                if (depth_) depth_->Observe(state.time, frame.data);
                 for (const auto &color : colors_) color->Observe(state.time, frame.model, frame.data);
             });
         }
@@ -105,6 +110,11 @@ public:
         auto last_mode = robot_base::ControlMode::POWER_OFF;
         simulator_->Run(
             [&](const mujoco_sim::SimState &sim_state) -> std::optional<mujoco_sim::SimControl> {
+#ifdef HAS_SIM_DEPTH
+                // Both callbacks run on the physics thread. The first observation supplies
+                // the live model; finish camera allocation before starting the state stream.
+                if (prepare_depth_) return std::nullopt;
+#endif
                 robot_base::RobotData state;
                 state.num_dof = sim_state.num_dof;
                 state.joint_pos = sim_state.joint_pos;
@@ -165,6 +175,7 @@ private:
     std::unique_ptr<mujoco_sim::Simulator> simulator_;
 #ifdef HAS_SIM_DEPTH
     std::unique_ptr<perception::MujocoDepthPublisher> depth_;
+    bool prepare_depth_ = false;
     std::vector<std::unique_ptr<perception::MujocoCameraPublisher>> colors_;
 #endif
 };

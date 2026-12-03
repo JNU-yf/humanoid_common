@@ -16,7 +16,8 @@ class MujocoDepthPublisher {
     public:
     explicit MujocoDepthPublisher(std::string endpoint, const SimDepthConfig &config = {});
     ~MujocoDepthPublisher();
-    void Observe(double time, const void *model, const void *data);
+    void Prepare(const void *model);
+    void Observe(double time, const void *data);
 
     private:
     class Impl;

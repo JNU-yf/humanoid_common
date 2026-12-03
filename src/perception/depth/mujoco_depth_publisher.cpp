@@ -54,7 +54,39 @@ class MujocoDepthPublisher::Impl {
         if (model)
             mj_deleteModel(model);
     }
-    void Observe(double time, const void *m, const void *d) {
+    void Prepare(const mjModel *source) {
+        const int camera = mj_name2id(source, mjOBJ_CAMERA, config.profile.camera.c_str());
+        const int pelvis = mj_name2id(source, mjOBJ_BODY, config.robot_root.c_str());
+        if (camera < 0 || pelvis < 0) {
+            runtime_logging::Log(runtime_logging::Level::kWarning,
+                "[depth publisher] scene lacks configured camera or robot root; depth disabled", false);
+            return;
+        }
+        model = mj_copyModel(nullptr, source);
+        if (!model)
+            throw std::runtime_error("depth model allocation failed");
+        snapshot = mj_makeData(model);
+        if (!snapshot)
+            throw std::runtime_error("depth snapshot allocation failed");
+        // Only the private rendering copy gets different optics and geometry groups.
+        const double xml_fovy = model->cam_fovy[camera];
+        model->cam_fovy[camera] = config.profile.fovy;
+        for (int i = 0; i < model->ngeom; ++i) {
+            if (model->body_rootid[model->geom_bodyid[i]] != pelvis)
+                continue;
+            const bool visual = model->geom_contype[i] == 0 && model->geom_conaffinity[i] == 0;
+            model->geom_group[i] = visual ? 2 : 3;
+        }
+        runtime_logging::Log(runtime_logging::Level::kInfo,
+            "[depth publisher] SDK camera XML FOV=" + std::to_string(xml_fovy) +
+            " deg; offscreen FOV=" + std::to_string(config.profile.fovy), false);
+        runtime_logging::Log(runtime_logging::Level::kInfo,
+            "[depth publisher] FPS=" + std::to_string(config.fps) +
+            "; simulated latency_s=" + std::to_string(config.latency_s) +
+            "; synthetic defects=" + (config.enabled ? "enabled" : "disabled") +
+            "; seed=" + std::to_string(config.seed), false);
+    }
+    void Observe(double time, const void *d) {
         std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
         if (!lock) return;
         if (time < observed) {
@@ -66,42 +98,8 @@ class MujocoDepthPublisher::Impl {
         observed = time;
         if (!delayed.empty() && time + 1e-9 >= delayed.front().time + config.latency_s)
             condition.notify_one();
-        if (!subscribed || pending || !rate.Due(time)) return;
-        if (!model) {
-            model = mj_copyModel(nullptr, static_cast<const mjModel *>(m));
-            if (model) {
-                // Adapt only our private rendering copy. The simulator continues
-                // to use the unmodified SDK robot, including its native contacts.
-                const int camera = mj_name2id(model, mjOBJ_CAMERA, config.profile.camera.c_str());
-                const int pelvis = mj_name2id(model, mjOBJ_BODY, config.robot_root.c_str());
-                if (camera < 0 || pelvis < 0)
-                    throw std::runtime_error("scene lacks configured camera or robot root");
-                const double xml_fovy = model->cam_fovy[camera];
-                model->cam_fovy[camera] = config.profile.fovy;
-                for (int i = 0; i < model->ngeom; ++i) {
-                    if (model->body_rootid[model->geom_bodyid[i]] != pelvis)
-                        continue;
-                    const bool visual = model->geom_contype[i] == 0 &&
-                                        model->geom_conaffinity[i] == 0;
-                    model->geom_group[i] = visual ? 2 : 3;
-                }
-                runtime_logging::Log(runtime_logging::Level::kInfo,
-                    "[depth publisher] SDK camera XML FOV=" + std::to_string(xml_fovy) +
-                    " deg; offscreen FOV=" + std::to_string(config.profile.fovy), false);
-                runtime_logging::Log(runtime_logging::Level::kInfo,
-                    "[depth publisher] FPS=" + std::to_string(config.fps) +
-                    "; simulated latency_s=" + std::to_string(config.latency_s) +
-                    "; synthetic defects=" + (config.enabled ? "enabled" : "disabled") +
-                    "; seed=" + std::to_string(config.seed), false);
-            }
-        }
-        if (!model)
-            throw std::runtime_error("depth model allocation failed");
-        if (!snapshot)
-            snapshot = mj_makeData(model);
-        if (!snapshot)
-            throw std::runtime_error("depth snapshot allocation failed");
-        mj_copyData(snapshot, model, static_cast<const mjData *>(d));
+        if (!snapshot || !subscribed || pending || !rate.Due(time)) return;
+        mjv_copyData(snapshot, model, static_cast<const mjData *>(d));
         pending = true;
         condition.notify_one();
     }
@@ -308,7 +306,10 @@ class MujocoDepthPublisher::Impl {
 MujocoDepthPublisher::MujocoDepthPublisher(std::string e, const SimDepthConfig &config)
     : impl_(std::make_unique<Impl>(std::move(e), config)) {}
 MujocoDepthPublisher::~MujocoDepthPublisher() = default;
-void MujocoDepthPublisher::Observe(double t, const void *m, const void *d) {
-    impl_->Observe(t, m, d);
+void MujocoDepthPublisher::Prepare(const void *m) {
+    impl_->Prepare(static_cast<const mjModel *>(m));
+}
+void MujocoDepthPublisher::Observe(double t, const void *d) {
+    impl_->Observe(t, d);
 }
 } // namespace perception
