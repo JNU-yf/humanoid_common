@@ -29,30 +29,43 @@ void CheckStamp(const Frame &f) {
 }
 }  // namespace
 
+void WritePacket(const nlohmann::json &header, const void *data, size_t bytes,
+    size_t max_header, Packet &packet) {
+    const std::string json = header.dump();
+    if (json.size() > max_header || json.size() > std::numeric_limits<uint32_t>::max() ||
+        bytes > std::numeric_limits<size_t>::max() - 4 - json.size() || (!data && bytes))
+        throw std::runtime_error("invalid perception packet size");
+    packet.resize(4 + json.size() + bytes);
+    for (int i = 0; i < 4; ++i) packet[i] = (json.size() >> (8 * i)) & 255;
+    std::memcpy(packet.data() + 4, json.data(), json.size());
+    if (bytes) std::memcpy(packet.data() + 4 + json.size(), data, bytes);
+}
+
+PacketView ParsePacket(const void *data, size_t size, size_t max_header) {
+    if (!data || size < 4) throw std::runtime_error("short perception packet");
+    const auto *p = static_cast<const unsigned char *>(data);
+    uint32_t n = 0;
+    for (int i = 0; i < 4; ++i) n |= uint32_t(p[i]) << (8 * i);
+    if (n > max_header || n > size - 4) throw std::runtime_error("invalid perception header size");
+    return {nlohmann::json::parse(p + 4, p + 4 + n), p + 4 + n, size - 4 - n};
+}
+
 Packet EncodeFrame(const Frame &f, nlohmann::json header, size_t elements) {
     CheckStamp(f);
     if (elements == 0 || f.values.size() != elements)
         throw std::runtime_error("perception frame size mismatch");
     header.update(nlohmann::json{{"clock", f.clock}, {"time", f.time},
         {"sequence", f.sequence}, {"session", f.session}});
-    const std::string json = header.dump();
-    if (json.size() > kHeaderLimit) throw std::runtime_error("oversized perception header");
-    Packet packet(4 + json.size() + f.values.size() * sizeof(float));
-    for (int i = 0; i < 4; ++i) packet[i] = (json.size() >> (8 * i)) & 255;
-    std::memcpy(packet.data() + 4, json.data(), json.size());
-    std::memcpy(packet.data() + 4 + json.size(), f.values.data(), f.values.size() * sizeof(float));
+    Packet packet;
+    WritePacket(header, f.values.data(), elements * sizeof(float), kHeaderLimit, packet);
     return packet;
 }
 
 Frame DecodeFrame(const void *data, size_t size, size_t elements, const Validator &validate) {
-    if (!data || size < 4) throw std::runtime_error("short perception packet");
-    const auto *p = static_cast<const unsigned char *>(data);
-    uint32_t n = 0;
-    for (int i = 0; i < 4; ++i) n |= uint32_t(p[i]) << (8 * i);
-    if (n > kHeaderLimit || n > size - 4 || (size - 4 - n) % sizeof(float) ||
-        (size - 4 - n) / sizeof(float) != elements || !elements)
+    const auto packet = ParsePacket(data, size, kHeaderLimit);
+    if (packet.bytes % sizeof(float) || packet.bytes / sizeof(float) != elements || !elements)
         throw std::runtime_error("perception packet length mismatch");
-    const auto header = nlohmann::json::parse(p + 4, p + 4 + n);
+    const auto &header = packet.header;
     validate(header);
     if (!header.at("sequence").is_number_unsigned())
         throw std::runtime_error("perception sequence must be unsigned");
@@ -60,7 +73,7 @@ Frame DecodeFrame(const void *data, size_t size, size_t elements, const Validato
         header.at("session").get<std::string>(), header.at("clock").get<std::string>()}, {}};
     CheckStamp(f);
     f.values.resize(elements);
-    std::memcpy(f.values.data(), p + 4 + n, elements * sizeof(float));
+    std::memcpy(f.values.data(), packet.payload, packet.bytes);
     return f;
 }
 

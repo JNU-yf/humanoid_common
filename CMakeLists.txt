@@ -46,7 +46,7 @@ if(HUMANOID_ENABLE_PERCEPTION)
     find_package(OpenCV REQUIRED COMPONENTS core imgproc photo)
     add_library(humanoid_depth SHARED src/perception/frame_stream.cpp
         src/perception/depth/depth_frame.cpp src/perception/depth/sim_depth.cpp
-        src/perception/height_map/height_map.cpp)
+        src/perception/height_map/height_map.cpp src/perception/rgb/camera_stream.cpp)
     target_include_directories(humanoid_depth PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/perception>)
     target_link_libraries(humanoid_depth PUBLIC nlohmann_json::nlohmann_json Threads::Threads
         PRIVATE PkgConfig::ZMQ)
@@ -57,6 +57,7 @@ if(HUMANOID_ENABLE_PERCEPTION)
         include(cmake/DepthInpaintCompat.cmake)
     endif()
     install(TARGETS humanoid_depth LIBRARY DESTINATION lib)
+    install(FILES src/perception/rgb/camera_stream.h DESTINATION include/perception/rgb)
 endif()
 
 
@@ -403,7 +404,8 @@ if(BUILD_MUJOCO_BACKEND OR BUILD_WHOLE_BODY_BACKEND)
     if(HUMANOID_ENABLE_PERCEPTION AND BUILD_MUJOCO_BACKEND AND _x86)
         pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
         include(${CMAKE_CURRENT_SOURCE_DIR}/../../../components/simulation/mujoco/cmake/FindMuJoCo.cmake)
-        target_sources(driver_runtime PRIVATE src/perception/depth/mujoco_depth_publisher.cpp)
+        target_sources(driver_runtime PRIVATE src/perception/depth/mujoco_depth_publisher.cpp
+            src/perception/rgb/mujoco_camera_publisher.cpp)
         target_include_directories(driver_runtime PRIVATE ${MUJOCO_INCLUDE_DIR})
         target_link_libraries(driver_runtime PRIVATE humanoid_depth PkgConfig::EGL PkgConfig::ZMQ ${MUJOCO_LIB})
         target_compile_definitions(driver_runtime PRIVATE HAS_SIM_DEPTH)

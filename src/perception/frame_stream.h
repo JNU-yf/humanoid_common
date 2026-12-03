@@ -35,6 +35,15 @@ struct Frame : FrameStamp {
 // A modality supplies and validates its geometry and coordinate frame.
 using Packet = std::vector<unsigned char>;
 using Validator = std::function<void(const nlohmann::json &)>;
+struct PacketView {
+    nlohmann::json header;
+    const unsigned char *payload;
+    size_t bytes;
+};
+// The view borrows the input buffer. Each modality enforces its own protocol limits.
+PacketView ParsePacket(const void *data, size_t size, size_t max_header);
+void WritePacket(const nlohmann::json &header, const void *data, size_t bytes,
+    size_t max_header, Packet &packet);
 Packet EncodeFrame(const Frame &frame, nlohmann::json header, size_t elements);
 Frame DecodeFrame(const void *data, size_t size, size_t elements, const Validator &validate);
 

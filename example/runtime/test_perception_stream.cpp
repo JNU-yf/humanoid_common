@@ -4,6 +4,7 @@
  * @file test_perception_stream.cpp
  * @brief Exercise time-aligned depth and elevation inputs over the actual ZMQ transport.
  */
+#include "rgb/camera_stream.h"
 #include "depth/depth_frame.h"
 #include "height_map/height_map.h"
 #include "depth_fixture.h"
@@ -33,6 +34,27 @@ void Wait(Predicate done) {
         assert(FrameReceiver::Clock::now() < end);
         std::this_thread::sleep_for(milliseconds(1));
     }
+}
+
+void CheckColor(void *ctx, const std::string &endpoint) {
+    perception::FramePublisher pub(ctx, endpoint);
+    perception::CameraInput input(endpoint);
+    perception::CameraFrame frame{"test", "sim", "camera-session", .5, 1, 2, 2,
+        {255, 0, 0, 0, 255, 0, 0, 0, 255, 1, 2, 3}};
+    perception::Packet packet;
+    perception::EncodeCameraFrame(frame, packet);
+    perception::CameraFrame result;
+    assert(!input.Read(result));
+    Wait([&] { return pub.HasSubscribers(); });
+    pub.Send(packet);
+    assert(input.Read(result, 1000));
+    assert(result.rgb == frame.rgb && result.width == 2 && result.height == 2 && result.name == frame.name);
+    assert(result.time == frame.time && result.sequence == 1 && result.clock == "sim" && result.session == frame.session);
+    packet.pop_back();
+    pub.Send(packet);
+    bool rejected = false;
+    try { input.Read(result, 1000); } catch (const std::runtime_error &) { rejected = true; }
+    assert(rejected && result.rgb == frame.rgb);
 }
 
 void CheckElevation(void *ctx, const std::string &endpoint) {
@@ -109,6 +131,7 @@ int main() {
     void *ctx = zmq_ctx_new();
     assert(ctx);
     const std::string endpoint = "ipc://@perception-test-" + std::to_string(getpid());
+    CheckColor(ctx, endpoint + "-color");
     CheckElevation(ctx, endpoint + "-grid");
     CheckHiking(ctx, endpoint + "-depth");
     zmq_ctx_term(ctx);

@@ -17,6 +17,7 @@
 #include "driver_backend.h"
 #ifdef HAS_SIM_DEPTH
 #include "depth/mujoco_depth_publisher.h"
+#include "rgb/mujoco_camera_publisher.h"
 #include "depth/depth_profile_loader.h"
 #endif
 #include "mujoco_sim.h"
@@ -78,14 +79,24 @@ public:
             depth_ = std::make_unique<perception::MujocoDepthPublisher>(
                 sim_depth.value_or(yaml_file.Read<std::string>(source + ".endpoint")
                     .value_or("tcp://127.0.0.1:5560")), config);
-            simulator_->SetObserveCallback([this](const auto &state, const auto &frame) {
-                depth_->Observe(state.time, frame.model, frame.data);
-            });
 #else
             runtime_logging::Log(runtime_logging::Level::kWarning,
                 "Simulation depth output unavailable in this build; continuing without depth", false);
 #endif
         }
+#ifdef HAS_SIM_DEPTH
+        for (auto &camera : perception::LoadSimCameras(yaml_file))
+            colors_.push_back(std::make_unique<perception::MujocoCameraPublisher>(std::move(camera)));
+        if (depth_ || !colors_.empty()) {
+            simulator_->SetObserveCallback([this](const auto &state, const auto &frame) {
+                if (depth_) depth_->Observe(state.time, frame.model, frame.data);
+                for (const auto &color : colors_) color->Observe(state.time, frame.model, frame.data);
+            });
+        }
+#else
+        if (yaml_file.Contains("simulation.mujoco.cameras"))
+            runtime_logging::Log(runtime_logging::Level::kWarning, "Simulation RGB output unavailable in this build", false);
+#endif
     }
 
     int Run(const PublishStateCallback &publish_state,
@@ -154,6 +165,7 @@ private:
     std::unique_ptr<mujoco_sim::Simulator> simulator_;
 #ifdef HAS_SIM_DEPTH
     std::unique_ptr<perception::MujocoDepthPublisher> depth_;
+    std::vector<std::unique_ptr<perception::MujocoCameraPublisher>> colors_;
 #endif
 };
 
