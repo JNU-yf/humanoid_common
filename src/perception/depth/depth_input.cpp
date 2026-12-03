@@ -2,10 +2,9 @@
  * Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
  * SPDX-License-Identifier: Apache-2.0
  * @file depth_input.cpp
- * @brief Apply the configured operations on the receive thread and select causal frames.
+ * @brief Apply model-configured depth image operations.
  */
 #include "depth_input.h"
-#include "depth_frame.h"
 #include <algorithm>
 #include <cmath>
 #include <opencv2/imgproc.hpp>
@@ -14,10 +13,6 @@
 namespace perception::depth {
 namespace {
 bool Integer(double v, int min, int max) { return v >= min && v <= max && std::floor(v) == v; }
-Window CheckedWindow(const InputConfig &c) {
-    c.FrameSize();
-    return {static_cast<size_t>(c.frames), c.spacing_s};
-}
 }  // namespace
 
 int InputConfig::FrameSize() const {
@@ -49,9 +44,6 @@ int InputConfig::FrameSize() const {
             break;
         }
     }
-    if (frames < 1 || frames > 128 || !std::isfinite(spacing_s) || spacing_s < 0 ||
-        (frames > 1 && spacing_s == 0) || static_cast<int64_t>(w) * h * frames > 16 * 1024 * 1024)
-        throw std::invalid_argument("invalid depth history or observation size");
     return w * h;
 }
 
@@ -85,38 +77,4 @@ std::vector<float> Preprocess(const std::vector<float> &raw, const InputConfig &
     return {image.ptr<float>(), image.ptr<float>() + image.total()};
 }
 
-Input::Input(const std::string &endpoint, double timeout, const InputConfig &config)
-    : window_(CheckedWindow(config)), receiver_(endpoint, [config](const void *data, size_t size) {
-        auto f = Decode(data, size, config.profile);
-        f.values = Preprocess(f.values, config);
-        return f;
-    }, timeout, 4100 + sizeof(float) * config.profile.Pixels()) {}
-
-std::string Input::Error(double time, const std::string &clock) const {
-    return receiver_.Read(time, clock, window_).error;
-}
-
-std::string Input::PrimeHeldInput(double time, const std::string &clock) {
-    std::lock_guard<std::mutex> lock(held_mutex_);
-    auto reading = receiver_.Read(time, clock, window_, &held_);
-    if (reading.error.empty()) last_frame_at_ = last_history_at_ = *reading.captured_at;
-    return reading.error;
-}
-
-Observation Input::Observe(double time, const std::string &clock, bool hold) {
-    if (!hold) {
-        Observation observation;
-        auto reading = receiver_.Read(time, clock, window_, &observation.stack);
-        if (!reading.error.empty()) throw std::runtime_error(reading.error);
-        return observation;
-    }
-    std::lock_guard<std::mutex> lock(held_mutex_);
-    const auto reading = receiver_.Read(time, clock, window_, &held_);
-    const auto now = Clock::now();
-    if (reading.captured_at) last_frame_at_ = std::max(last_frame_at_, *reading.captured_at);
-    if (reading.error.empty()) last_history_at_ = *reading.captured_at;
-    if (held_.empty()) throw std::runtime_error("depth has no valid observation to hold");
-    return {held_, std::chrono::duration<float>(now - last_frame_at_).count(),
-        reading.error.empty() ? 0.f : std::chrono::duration<float>(now - last_history_at_).count()};
-}
 }  // namespace perception::depth

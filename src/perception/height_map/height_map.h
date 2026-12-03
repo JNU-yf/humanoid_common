@@ -16,6 +16,7 @@ struct Geometry {
     size_t rows, cols;
     double resolution_m, origin_x_m, origin_y_m;
 };
+size_t Cells(const Geometry &geometry);
 Packet Encode(const Frame &frame, const Geometry &geometry);
 Frame Decode(const void *data, size_t size, const Geometry &expected);
 }  // namespace perception::height_map

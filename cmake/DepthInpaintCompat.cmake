@@ -17,7 +17,7 @@ configure_file("${_inpaint_src}" "${_photo_dir}/inpaint.cpp" COPYONLY)
 # The standalone translation unit only needs public headers, not OpenCV build instrumentation.
 file(GENERATE OUTPUT "${_photo_dir}/precomp.hpp"
     CONTENT "#include <opencv2/photo.hpp>\n#include <opencv2/imgproc.hpp>\n#define CV_INSTRUMENT_REGION()\n")
-target_sources(depth_input PRIVATE "${_photo_dir}/inpaint.cpp")
+target_sources(perception_input PRIVATE "${_photo_dir}/inpaint.cpp")
 set_property(SOURCE "${_photo_dir}/inpaint.cpp" src/perception/depth/depth_input.cpp
     APPEND PROPERTY COMPILE_DEFINITIONS inpaint=humanoidDepthInpaint411)
 install(FILES "${_opencv_license}" "${_inpaint_src}"

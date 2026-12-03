@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,8 @@ void EncodeCameraFrame(const CameraFrame &frame, std::vector<unsigned char> &pac
 /** @brief 解码一帧；格式或字段不合法时抛出 std::runtime_error。 */
 CameraFrame DecodeCameraFrame(const void *data, std::size_t size);
 
+class PacketSubscriber;
+
 /** @brief Subscribe to uncompressed frames; keep only the newest unread message. */
 class CameraInput {
 public:
@@ -54,8 +57,7 @@ public:
     bool Read(CameraFrame &frame, int timeout_ms = 0);
 
 private:
-    void *context_ = nullptr;
-    void *socket_ = nullptr;
+    std::unique_ptr<PacketSubscriber> subscriber_;
 };
 
 }  // namespace perception

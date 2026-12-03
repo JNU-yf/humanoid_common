@@ -35,8 +35,6 @@ int main() {
     auto config = depth_fixture::Recipe();
     config.profile.width = 48;
     config.profile.height = 27;
-    config.frames = 1;
-    config.spacing_s = 0;
     config.steps = {{Op::Normalize, {2, 2}}, {Op::Crop, {2, 2, 44, 23}}, {Op::Resize, {32, 18}}};
     std::vector<float> optical(48 * 27);
     for (size_t i = 0; i < optical.size(); ++i)

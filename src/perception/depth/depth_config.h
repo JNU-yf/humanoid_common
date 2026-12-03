@@ -29,8 +29,6 @@ struct Operation {
 struct InputConfig {
     Profile profile;
     std::vector<Operation> steps;
-    int frames = 1;
-    double spacing_s = 0;
     int FrameSize() const;
 };
 }  // namespace perception::depth

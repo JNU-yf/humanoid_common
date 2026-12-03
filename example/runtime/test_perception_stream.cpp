@@ -2,12 +2,15 @@
  * Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
  * SPDX-License-Identifier: Apache-2.0
  * @file test_perception_stream.cpp
- * @brief Exercise time-aligned depth and elevation inputs over the actual ZMQ transport.
+ * @brief Exercise depth, elevation and RGB inputs over the actual ZMQ transport.
  */
 #include "rgb/camera_stream.h"
 #include "depth/depth_frame.h"
 #include "height_map/height_map.h"
 #include "depth_fixture.h"
+#include "observation_input.h"
+#include "robot_base.h"
+#include <fstream>
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -94,9 +97,61 @@ void CheckElevation(void *ctx, const std::string &endpoint) {
     assert(!sub.Read(0, "robot", {2, .1}, &values).error.empty() && values.size() == 6);
 }
 
-void CheckHiking(void *ctx, const std::string &endpoint) {
+robot_base::YamlFile Settings() {
+    char path[] = "/tmp/perception-input-XXXXXX";
+    const int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    std::ofstream(path) << R"(
+camera: {type: rgb, name: test, width: 2, height: 1}
+grid: {type: height_map, frame_id: base, rows: 1, cols: 2, resolution_m: 0.1, origin_x_m: 0, origin_y_m: 0}
+depth: {type: depth, profile: test-profile, body: link, camera: camera, width: 64, height: 36,
+        fovy: 58, position: [0, 0, 0], xyaxes: [1, 0, 0, 0, 1, 0]}
+hiking:
+    frames: 8
+    spacing_s: 0.1
+    depth: {steps: [crop, inpaint, blur, normalize], crop: [16, 18, 32, 18], inpaint: [0.2, 3], blur: [3, 1], normalize: [2.5, 0]}
+vision: {rgb: {layout: chw, scale: 0.5}}
+elevation: {height_map: {unknown_fill_m: -1}}
+)";
+    auto cfg = robot_base::YamlFile::Load(path);
+    unlink(path);
+    return cfg;
+}
+
+void CheckPolicySources(void *ctx, const std::string &endpoint, const robot_base::YamlFile &yaml) {
+    FramePublisher cam(ctx, endpoint + "-camera"), map(ctx, endpoint + "-map");
+    const auto config = [&](const char *source, const char *policy) {
+        return perception::LoadObservationSpec(yaml, source, policy);
+    };
+    perception::ObservationInput rgb(endpoint + "-camera", .5, config("camera", "vision"));
+    perception::ObservationInput height(endpoint + "-map", .5, config("grid", "elevation"));
+    Wait([&] { return cam.HasSubscribers() && map.HasSubscribers(); });
+    perception::CameraFrame image{"test", "sim", "run", 1, 1, 2, 1, {20, 40, 60, 10, 30, 50}};
+    perception::Packet packet;
+    perception::EncodeCameraFrame(image, packet);
+    cam.Send(packet);
+    const auto grid_packet = grid::Encode({{1, 1, "run", "sim"}, {0.25f, std::numeric_limits<float>::quiet_NaN()}},
+        {"base", 1, 2, .1, 0, 0});
+    map.Send(grid_packet);
+    Wait([&] { return rgb.Error(1, "sim").empty() && height.Error(1, "sim").empty(); });
+    assert(rgb.Size() == 6 && rgb.Observe(1, "sim", false).stack == std::vector<float>({10, 5, 20, 15, 30, 25}));
+    assert(height.Size() == 2 && height.Observe(1, "sim", false).stack == std::vector<float>({.25f, -1.f}));
+    const auto strict = config("grid", "without_options");
+    bool unknown_rejected = false;
+    try { strict.decode(grid_packet.data(), grid_packet.size()); } catch (const std::runtime_error &) {
+        unknown_rejected = true;
+    }
+    assert(unknown_rejected);
+    assert(!height.Error(1, "robot").empty() && !rgb.Error(.99, "sim").empty());
+    bool rejected = false;
+    try { config("camera", "elevation"); } catch (const std::invalid_argument &) { rejected = true; }
+    assert(rejected);
+}
+
+void CheckDepth(void *ctx, const std::string &endpoint, const robot_base::YamlFile &yaml) {
     FramePublisher pub(ctx, endpoint);
-    depth::Input input(endpoint, .2, depth_fixture::Recipe());
+    perception::ObservationInput input(endpoint, .2, perception::LoadObservationSpec(yaml, "depth", "hiking"));
     Wait([&] { return pub.HasSubscribers(); });
     Frame f{{0, 0, "camera", "robot"}, std::vector<float>(depth_fixture::kPixels)};
     const auto send = [&](int tick) {
@@ -133,6 +188,8 @@ int main() {
     const std::string endpoint = "ipc://@perception-test-" + std::to_string(getpid());
     CheckColor(ctx, endpoint + "-color");
     CheckElevation(ctx, endpoint + "-grid");
-    CheckHiking(ctx, endpoint + "-depth");
+    const auto yaml = Settings();
+    CheckDepth(ctx, endpoint + "-depth", yaml);
+    CheckPolicySources(ctx, endpoint + "-policy", yaml);
     zmq_ctx_term(ctx);
 }

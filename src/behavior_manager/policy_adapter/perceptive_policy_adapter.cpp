@@ -2,11 +2,10 @@
  * Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
  * SPDX-License-Identifier: Apache-2.0
  * @file perceptive_policy_adapter.cpp
- * @brief Bind metric depth and transformed robot state to registered policy input terms.
+ * @brief Bind sensor observations and transformed robot state to registered policy input terms.
  */
 #include "perceptive_policy_adapter.h"
-#include "depth/depth_input.h"
-#include "depth/depth_input_loader.h"
+#include "observation_input.h"
 #include <filesystem>  // NOLINT(build/c++17): the SDK requires C++17.
 #include <set>
 #include "runtime_logger.h"
@@ -57,11 +56,11 @@ class Perceptive final : public PolicyAdapter {
 public:
     Perceptive(const Config &cfg, const rl_policy::PolicyExecutorConfig &p, std::unique_ptr<PolicyAdapter> behavior)
         : behavior_(std::move(behavior)), cfg_(cfg.perceptive), yaml_(robot_base::YamlFile::Load(cfg_.config_path)),
-        input_(perception::depth::LoadInput(yaml_, cfg_.stream, cfg_.adapter_base + ".depth")),
-        receiver_(cfg_.endpoint, cfg_.timeout_s, input_), map_(p.action_joint_index),
+        receiver_(cfg_.endpoint, cfg_.timeout_s, perception::LoadObservationSpec(yaml_, cfg_.stream, cfg_.adapter_base)),
+        map_(p.action_joint_index),
         defaults_(p.rl_default_pos), scale_(p.action_scale) {
         const auto &b = cfg_.adapter_base;
-        if (cfg_.clock != "robot" && cfg_.clock != "sim") throw std::invalid_argument("invalid depth clock domain");
+        if (cfg_.clock != "robot" && cfg_.clock != "sim") throw std::invalid_argument("invalid perception clock domain");
         if (auto sha = yaml_.Read<std::string>(b + ".actor_sha256")) VerifyModel(p.model_path, *sha);
         const auto n = map_.size();
         const auto signs = yaml_.Read<std::vector<double>>(b + ".joint_signs").value_or(std::vector<double>(n, 1));
@@ -101,11 +100,11 @@ public:
         if (p.custom_array_dims.count("applied_action") && p.action_blend_ratio != 1)
             throw std::invalid_argument("applied_action requires unblended joint targets");
         const auto path = yaml_.Read<std::string>(b + ".encoder.path");
-        const int image_size = input_.FrameSize() * input_.frames;
-        depth_term_ = yaml_.Read<std::string>(b + ".term").value();
-        const auto dim = p.custom_array_dims.find(depth_term_);
-        if (dim == p.custom_array_dims.end() || dim->second <= 0 || (!path && dim->second != image_size))
-            throw std::invalid_argument("invalid depth observation dimension: " + depth_term_);
+        const int input_size = receiver_.Size();
+        sensor_term_ = yaml_.Read<std::string>(b + ".term").value();
+        const auto dim = p.custom_array_dims.find(sensor_term_);
+        if (dim == p.custom_array_dims.end() || dim->second <= 0 || (!path && dim->second != input_size))
+            throw std::invalid_argument("invalid perception observation dimension: " + sensor_term_);
         if (path) {
             rl_policy::PolicyExecutorConfig enc;
             enc.model_path = (std::filesystem::path(cfg_.robot_dir) / *path).string();
@@ -118,9 +117,9 @@ public:
             enc.clip_actions = {1e9};
             enc.action_joint_index.resize(count);
             std::iota(enc.action_joint_index.begin(), enc.action_joint_index.end(), 0);
-            enc.custom_array_dims["depth"] = image_size;
+            enc.custom_array_dims["sensor"] = input_size;
             rl_policy::ObsSegmentConfig segment;
-            segment.terms = {"depth"};
+            segment.terms = {"sensor"};
             enc.obs_segments = {segment};
             rl_policy::ModelInputBindingConfig in;
             in.name = yaml_.Read<std::string>(b + ".encoder.input").value();
@@ -132,16 +131,16 @@ public:
             enc.model_io.outputs = {out};
             encoder_ = std::make_unique<rl_policy::PolicyExecutor>();
             encoder_->Init(enc);
-            if (encoder_->ObsDim() != image_size || encoder_->ActionDim() != count)
-                throw std::invalid_argument("depth encoder dimensions disagree with its configured input/output");
-            scratch_.resize(image_size);
+            if (encoder_->ObsDim() != input_size || encoder_->ActionDim() != count)
+                throw std::invalid_argument("perception encoder dimensions disagree with its configured input/output");
+            scratch_.resize(input_size);
             zeros_.resize(count);
-            runtime_logging::RecordArtifact("policy_aux_model", "depth_encoder", enc.model_path);
+            runtime_logging::RecordArtifact("policy_aux_model", "perception_encoder", enc.model_path);
         }
         std::map<std::string, size_t> dimensions{{"link_angular_velocity", 3}, {"link_gravity", 3}, {"mapped_joint_position", n},
             {"mapped_joint_velocity", n}, {"applied_action", n}};
-        if (!dimensions.emplace(depth_term_, size_t(dim->second)).second)
-            throw std::invalid_argument("depth observation conflicts with a robot state term: " + depth_term_);
+        if (!dimensions.emplace(sensor_term_, size_t(dim->second)).second)
+            throw std::invalid_argument("perception observation conflicts with a robot state term: " + sensor_term_);
         std::set<std::string> used;
         for (const auto &seg : p.obs_segments) {
             for (const auto &term : seg.terms) {
@@ -158,7 +157,7 @@ public:
             }
             if (!seg.mode.empty() && seg.mode != "none") history_ = std::max(history_, seg.length);
         }
-        if (!used.count(depth_term_)) throw std::invalid_argument("observation does not consume: " + depth_term_);
+        if (!used.count(sensor_term_)) throw std::invalid_argument("observation does not consume: " + sensor_term_);
         const auto seed = yaml_.Read<std::string>(b + ".history_init").value_or("executor");
         if (seed == "executor") history_ = 1;
         else if (seed != "repeat_first") throw std::invalid_argument("unknown history_init: " + seed);
@@ -168,9 +167,9 @@ public:
     const char *Type() const override { return behavior_ ? behavior_->Type() : "perceptive"; }
     void EnableHeldInput() override { hold_ = true; if (behavior_) behavior_->EnableHeldInput(); }
     robot_base::PolicyInputStatus InputStatus() const override {
-        const auto depth = status_.load(std::memory_order_relaxed);
+        const auto sensor = status_.load(std::memory_order_relaxed);
         const auto other = behavior_ ? behavior_->InputStatus() : robot_base::PolicyInputStatus{};
-        return {std::max(depth.frame_age_s, other.frame_age_s), std::max(depth.history_delay_s, other.history_delay_s)};
+        return {std::max(sensor.frame_age_s, other.frame_age_s), std::max(sensor.history_delay_s, other.history_delay_s)};
     }
     std::string EntryError(const robot_base::RobotData &r) const override {
         auto error = receiver_.Error(r.time, cfg_.clock);
@@ -212,16 +211,16 @@ public:
             r.joint_vel.size() != r.joint_pos.size()) throw std::runtime_error("invalid perceptive policy state");
         last_time_ = r.time;
         if (behavior_) behavior_->PrepareInputs(r, elapsed, p);
-        auto depth = receiver_.Observe(r.time, cfg_.clock, hold_);
-        status_.store({depth.frame_age_s, depth.history_delay_s}, std::memory_order_relaxed);
+        auto sensor = receiver_.Observe(r.time, cfg_.clock, hold_);
+        status_.store({sensor.frame_age_s, sensor.history_delay_s}, std::memory_order_relaxed);
         if (encoder_) {
-            encoder_->SetCustomArray("depth", depth.stack.data(), depth.stack.size());
+            encoder_->SetCustomArray("sensor", sensor.stack.data(), sensor.stack.size());
             encoder_->AssembleObs({}, {}, 0, 0, 0, zeros_, zeros_, {1, 0, 0, 0}, {}, cfg_.dt, scratch_);
             encoder_->Infer(scratch_, latent_);
             features_.assign(latent_.begin(), latent_.end());
-            p.SetCustomArray(depth_term_, features_.data(), features_.size());
+            p.SetCustomArray(sensor_term_, features_.data(), features_.size());
         } else {
-            p.SetCustomArray(depth_term_, depth.stack.data(), depth.stack.size());
+            p.SetCustomArray(sensor_term_, sensor.stack.data(), sensor.stack.size());
         }
         if (bound_.count("link_gravity") || bound_.count("link_angular_velocity")) {
             const Eigen::Quaterniond base(r.base_quat[0], r.base_quat[1], r.base_quat[2], r.base_quat[3]);
@@ -288,10 +287,9 @@ private:
     std::unique_ptr<PolicyAdapter> behavior_;
     Config::PerceptiveConfig cfg_;
     robot_base::YamlFile yaml_;
-    perception::depth::InputConfig input_;
-    perception::depth::Input receiver_;
+    perception::ObservationInput receiver_;
     std::unique_ptr<rl_policy::PolicyExecutor> encoder_;
-    std::string depth_term_;
+    std::string sensor_term_;
     std::set<std::string> bound_;
     std::vector<int> map_, chain_;
     std::vector<Eigen::Vector3d> axes_;

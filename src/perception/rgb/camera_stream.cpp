@@ -8,10 +8,8 @@
 
 #include "camera_stream.h"
 
-#include <cerrno>
 #include <cmath>
 #include <stdexcept>
-#include <zmq.h>
 
 #include "frame_stream.h"
 
@@ -88,43 +86,13 @@ CameraFrame DecodeCameraFrame(const void *data, std::size_t size) {
     return frame;
 }
 
-CameraInput::CameraInput(const std::string &endpoint) {
-    context_ = zmq_ctx_new();
-    socket_ = context_ ? zmq_socket(context_, ZMQ_SUB) : nullptr;
-    const int linger = 0, latest = 1;
-    const int64_t limit = static_cast<int64_t>(CameraMessageMaxBytes());
-    if (!socket_ || zmq_setsockopt(socket_, ZMQ_LINGER, &linger, sizeof(linger)) ||
-        zmq_setsockopt(socket_, ZMQ_CONFLATE, &latest, sizeof(latest)) ||
-        zmq_setsockopt(socket_, ZMQ_MAXMSGSIZE, &limit, sizeof(limit)) ||
-        zmq_setsockopt(socket_, ZMQ_SUBSCRIBE, "", 0) || zmq_connect(socket_, endpoint.c_str())) {
-        const std::string error = zmq_strerror(zmq_errno());
-        if (socket_) zmq_close(socket_);
-        if (context_) zmq_ctx_term(context_);
-        throw std::runtime_error("cannot subscribe to camera: " + error);
-    }
-}
+CameraInput::CameraInput(const std::string &endpoint)
+    : subscriber_(std::make_unique<PacketSubscriber>(endpoint, CameraMessageMaxBytes(), true)) {}
 
-CameraInput::~CameraInput() {
-    zmq_close(socket_);
-    zmq_ctx_term(context_);
-}
+CameraInput::~CameraInput() = default;
 
 bool CameraInput::Read(CameraFrame &frame, int timeout_ms) {
-    if (timeout_ms < 0) throw std::invalid_argument("negative camera timeout");
-    if (zmq_setsockopt(socket_, ZMQ_RCVTIMEO, &timeout_ms, sizeof(timeout_ms)))
-        throw std::runtime_error(zmq_strerror(zmq_errno()));
-    zmq_msg_t msg;
-    if (zmq_msg_init(&msg)) throw std::runtime_error(zmq_strerror(zmq_errno()));
-    struct Close {
-        zmq_msg_t &msg;
-        ~Close() { zmq_msg_close(&msg); }
-    } close{msg};
-    if (zmq_msg_recv(&msg, socket_, 0) < 0) {
-        if (zmq_errno() == EAGAIN || zmq_errno() == EINTR) return false;
-        throw std::runtime_error(zmq_strerror(zmq_errno()));
-    }
-    frame = DecodeCameraFrame(zmq_msg_data(&msg), zmq_msg_size(&msg));
-    return true;
+    return subscriber_->Read(timeout_ms, [&](const void *data, size_t size) { frame = DecodeCameraFrame(data, size); });
 }
 
 }  // namespace perception

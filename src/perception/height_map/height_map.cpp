@@ -11,7 +11,6 @@
 #include <stdexcept>
 
 namespace perception::height_map {
-namespace {
 size_t Cells(const Geometry &g) {
     if (!g.rows || !g.cols || g.cols > std::numeric_limits<size_t>::max() / sizeof(float) / g.rows ||
         g.frame_id.empty() || !std::isfinite(g.resolution_m) || g.resolution_m <= 0 ||
@@ -20,6 +19,7 @@ size_t Cells(const Geometry &g) {
     return g.rows * g.cols;
 }
 
+namespace {
 nlohmann::json Header(const Geometry &g) {
     return {{"version", 1}, {"profile", "height-map-v1"}, {"dtype", "float32le"}, {"unit", "m"},
         {"frame", g.frame_id}, {"rows", g.rows}, {"cols", g.cols}, {"resolution_m", g.resolution_m},

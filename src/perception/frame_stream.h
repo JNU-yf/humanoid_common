@@ -62,6 +62,21 @@ private:
     bool subscribed_ = false;
 };
 
+// Single-threaded SUB. The callback borrows the message for the duration of Read.
+class PacketSubscriber {
+public:
+    PacketSubscriber(const std::string &endpoint, size_t max_bytes, bool latest_only);
+    ~PacketSubscriber();
+    PacketSubscriber(const PacketSubscriber &) = delete;
+    PacketSubscriber &operator=(const PacketSubscriber &) = delete;
+    bool Read(int timeout_ms, const std::function<void(const void *, size_t)> &consume);
+private:
+    void *context_ = nullptr;
+    void *socket_ = nullptr;
+    size_t max_bytes_;
+    int timeout_ms_ = -1;
+};
+
 struct Window {
     size_t count = 1;
     double spacing_s = 0;
@@ -78,7 +93,7 @@ public:
     };
 
     FrameReceiver(const std::string &endpoint, Decoder decode, double timeout_s,
-        size_t max_packet_bytes = 16384);
+        size_t max_packet_bytes = 16384, size_t history_capacity = 128);
     ~FrameReceiver();
     // Writes oldest to newest, only on success. Pass nullptr to check readiness.
     Reading Read(double time, const std::string &clock, Window window,
@@ -93,7 +108,7 @@ private:
     void Loop(const std::string &endpoint);
     Decoder decode_;
     double timeout_;
-    size_t max_packet_bytes_;
+    size_t max_packet_bytes_, capacity_;
     std::atomic<bool> stop_{false};
     mutable std::mutex mutex_;
     std::deque<Sample> frames_;

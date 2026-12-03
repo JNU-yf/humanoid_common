@@ -14,8 +14,6 @@ inline InputConfig LoadInput(const robot_base::YamlFile &yaml, const std::string
         const std::string &path) {
     InputConfig cfg;
     cfg.profile = LoadProfile(yaml, stream);
-    cfg.frames = yaml.Read<int>(path + ".frames").value_or(1);
-    cfg.spacing_s = yaml.Read<double>(path + ".spacing_s").value_or(0);
     static const std::map<std::string, Operation::Kind> operations{
         {"crop", Operation::Crop}, {"resize", Operation::Resize}, {"inpaint", Operation::Inpaint},
         {"blur", Operation::Blur}, {"normalize", Operation::Normalize}};
