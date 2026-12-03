@@ -4,7 +4,8 @@
  * @file test_depth_preprocess.cpp
  * @brief Verify the Hiking depth crop, invalid-pixel repair and normalization.
  */
-#include "depth_stream.h"
+#include "depth/depth_frame.h"
+#include "hiking_depth.h"
 
 #include <cassert>
 #include <cmath>
@@ -12,7 +13,7 @@
 #include <vector>
 
 int main() {
-    std::vector<float> raw(perception::kPixels, 2.5f);
+    std::vector<float> raw(perception::depth::kPixels, 2.5f);
     for (int y = 18; y < 36; ++y)
         for (int x = 16; x < 48; ++x) raw[y * 64 + x] = 1.f;
 
@@ -20,13 +21,13 @@ int main() {
     for (int y = 18; y < 25; ++y)
         for (int x = 26; x < 33; ++x) raw[y * 64 + x] = (x % 2) ? .1f : 0.f;
     raw[21 * 64 + 28] = std::numeric_limits<float>::quiet_NaN();
-    const auto repaired = perception::Preprocess(raw);
-    assert(repaired.size() == perception::kFrame);
+    const auto repaired = behavior_manager::policy_adapter::hiking_depth::Preprocess(raw);
+    assert(repaired.size() == behavior_manager::policy_adapter::hiking_depth::kFrame);
     for (float d : repaired) assert(std::abs(d - .4f) < 1e-5f);
 
     // No valid measurement inside the crop: do not invent a far surface.
     for (int y = 18; y < 36; ++y)
         for (int x = 16; x < 48; ++x) raw[y * 64 + x] = 0.f;
-    for (float d : perception::Preprocess(raw)) assert(d == 0.f);
+    for (float d : behavior_manager::policy_adapter::hiking_depth::Preprocess(raw)) assert(d == 0.f);
     return 0;
 }

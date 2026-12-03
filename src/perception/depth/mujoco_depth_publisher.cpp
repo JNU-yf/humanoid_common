@@ -1,7 +1,11 @@
-// Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
-// SPDX-License-Identifier: Apache-2.0
+/**
+ * Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
+ * SPDX-License-Identifier: Apache-2.0
+ * @file mujoco_depth_publisher.cpp
+ * @brief On-demand MuJoCo depth and preview publisher.
+ */
 #include "mujoco_depth_publisher.h"
-#include "depth_stream.h"
+#include "depth_frame.h"
 #include "robot_base.h"
 #include "runtime_logger.h"
 #include <EGL/egl.h>
@@ -11,6 +15,8 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <mutex>
+#include <thread>
 #include <mujoco/mujoco.h>
 #include <sstream>
 #include <stdexcept>
@@ -103,7 +109,7 @@ class MujocoDepthPublisher::Impl {
         EGLDisplay display = EGL_NO_DISPLAY;
         EGLContext gl = EGL_NO_CONTEXT;
         EGLSurface surface = EGL_NO_SURFACE;
-        void *ctx = nullptr, *socket = nullptr, *preview = nullptr;
+        void *ctx = nullptr;
         mjvScene scene;
         mjv_defaultScene(&scene);
         mjrContext render;
@@ -113,27 +119,16 @@ class MujocoDepthPublisher::Impl {
             ctx = zmq_ctx_new();
             if (!ctx)
                 throw std::runtime_error("depth ZMQ context failed");
-            socket = zmq_socket(ctx, ZMQ_XPUB);
-            if (!socket)
-                throw std::runtime_error("depth ZMQ socket failed");
-            int linger = 0, hwm = 2;
-            zmq_setsockopt(socket, ZMQ_LINGER, &linger, sizeof(linger));
-            zmq_setsockopt(socket, ZMQ_SNDHWM, &hwm, sizeof(hwm));
-            if (zmq_bind(socket, endpoint.c_str()) != 0)
-                throw std::runtime_error("depth endpoint bind failed");
+            FramePublisher publisher(ctx, endpoint);
+            std::unique_ptr<FramePublisher> preview;
             if (!config.preview_endpoint.empty()) {
-                preview = zmq_socket(ctx, ZMQ_XPUB);
-                if (preview) {
-                    zmq_setsockopt(preview, ZMQ_LINGER, &linger, sizeof(linger));
-                    zmq_setsockopt(preview, ZMQ_SNDHWM, &hwm, sizeof(hwm));
-                    if (zmq_bind(preview, config.preview_endpoint.c_str()) != 0) {
-                        runtime_logging::Log(runtime_logging::Level::kWarning, "RGB-D preview endpoint unavailable", false);
-                        zmq_close(preview);
-                        preview = nullptr;
-                    }
+                try {
+                    preview = std::make_unique<FramePublisher>(ctx, config.preview_endpoint);
+                } catch (const std::exception &e) {
+                    runtime_logging::Log(runtime_logging::Level::kWarning,
+                        std::string("RGB-D preview endpoint unavailable: ") + e.what(), false);
                 }
             }
-            bool want_depth = false, want_preview = false;
             std::ostringstream id;
             id << std::chrono::steady_clock::now().time_since_epoch().count();
             uint64_t sequence = 0;
@@ -142,22 +137,16 @@ class MujocoDepthPublisher::Impl {
                 std::unique_lock<std::mutex> lock(mutex);
                 if (stop)
                     break;
-                // XPUB reports the first empty-topic subscription and the last unsubscribe.
-                unsigned char event;
-                int size;
-                while ((size = zmq_recv(socket, &event, 1, ZMQ_DONTWAIT)) >= 0)
-                    if (size == 1)
-                        want_depth = event != 0;
-                while (preview && (size = zmq_recv(preview, &event, 1, ZMQ_DONTWAIT)) >= 0)
-                    if (size == 1) want_preview = event != 0;
+                const bool want_depth = publisher.HasSubscribers();
+                const bool want_preview = preview && preview->HasSubscribers();
                 subscribed = want_depth || want_preview;
                 if (!subscribed) {
                     pending = false;
                     delayed.clear();
                 }
                 while (!delayed.empty() && observed + 1e-9 >= delayed.front().time + config.latency_s) {
-                    const auto packet = Encode(delayed.front());
-                    zmq_send(socket, packet.data(), packet.size(), ZMQ_DONTWAIT);
+                    const auto packet = depth::Encode(delayed.front());
+                    publisher.Send(packet);
                     delayed.pop_front();
                 }
                 if (!pending) {
@@ -236,7 +225,7 @@ class MujocoDepthPublisher::Impl {
                 scene.flags[mjRND_SHADOW] = scene.flags[mjRND_REFLECTION] = 0;
                 mjrRect viewport{0, 0, 64, 36};
                 mjr_render(viewport, &scene, &render);
-                float zbuffer[kPixels];
+                float zbuffer[depth::kPixels];
                 mjr_readPixels(nullptr, zbuffer, viewport, &render);
                 if (warming_up) {
                     // EGL setup and the first draw may compile shaders for
@@ -253,25 +242,25 @@ class MujocoDepthPublisher::Impl {
                 frame.clock = "sim";
                 frame.sequence = ++sequence;
                 frame.session = id.str() + "-" + std::to_string(epoch);
-                frame.pixels.resize(kPixels);
+                frame.values.resize(depth::kPixels);
                 for (int y = 0; y < 36; ++y)
                     for (int x = 0; x < 64; ++x) {
                         const float z = zbuffer[(35 - y) * 64 + x];
                         // MuJoCo >=3.2 offscreen contexts use reverse-Z depth mapping.
                         const double distance = near * far / (near + double(z) * (far - near));
-                        frame.pixels[y * 64 + x] =
+                        frame.values[y * 64 + x] =
                             (!std::isfinite(distance) || distance >= .99 * far) ? 0 : distance;
                     }
                 if (applied_epoch != epoch) {
                     degrader.Reset();
                     applied_epoch = epoch;
                 }
-                degrader.Apply(frame.pixels);
+                degrader.Apply(frame.values);
                 // Optional viewer packet: the same metric depth frame, then bottom-up RGB24.
                 // The existing depth-only endpoint and its packet layout stay unchanged.
                 if (want_preview) {
                     constexpr int width = 320, height = 180;
-                    auto packet = Encode(frame);
+                    auto packet = depth::Encode(frame);
                     const auto offset = packet.size();
                     packet.resize(offset + width * height * 3);
                     if (render.offWidth < width || render.offHeight < height)
@@ -279,12 +268,12 @@ class MujocoDepthPublisher::Impl {
                     const mjrRect rgb_view{0, 0, width, height};
                     mjr_render(rgb_view, &scene, &render);
                     mjr_readPixels(packet.data() + offset, nullptr, rgb_view, &render);
-                    zmq_send(preview, packet.data(), packet.size(), ZMQ_DONTWAIT);
+                    preview->Send(packet);
                 }
                 if (last_report < 0 || frame.time - last_report >= 1) {
-                    const auto holes = std::count(frame.pixels.begin(), frame.pixels.end(), 0.f);
+                    const auto holes = std::count(frame.values.begin(), frame.values.end(), 0.f);
                     runtime_logging::Log(runtime_logging::Level::kInfo,
-                        "[depth publisher] raw invalid=" + std::to_string(100.0 * holes / kPixels) +
+                        "[depth publisher] raw invalid=" + std::to_string(100.0 * holes / depth::kPixels) +
                         "%; capture_time=" + std::to_string(frame.time), false);
                     last_report = frame.time;
                 }
@@ -300,9 +289,6 @@ class MujocoDepthPublisher::Impl {
         }
         mjr_freeContext(&render);
         mjv_freeScene(&scene);
-        if (preview) zmq_close(preview);
-        if (socket)
-            zmq_close(socket);
         if (ctx)
             zmq_ctx_term(ctx);
         if (display != EGL_NO_DISPLAY) {

@@ -16,7 +16,7 @@
 
 #include "driver_backend.h"
 #ifdef HAS_HIKING_SIM_DEPTH
-#include "mujoco_depth_publisher.h"
+#include "depth/mujoco_depth_publisher.h"
 #endif
 #include "mujoco_sim.h"
 

@@ -1,5 +1,9 @@
-// Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
-// SPDX-License-Identifier: Apache-2.0
+/**
+ * Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
+ * SPDX-License-Identifier: Apache-2.0
+ * @file sim_depth.h
+ * @brief Simulated camera sampling and depth degradation.
+ */
 #ifndef SIM_DEPTH_H
 #define SIM_DEPTH_H
 

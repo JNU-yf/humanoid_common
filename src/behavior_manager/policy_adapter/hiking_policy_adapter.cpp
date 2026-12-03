@@ -1,7 +1,11 @@
-// Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
-// SPDX-License-Identifier: Apache-2.0
+/**
+ * Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
+ * SPDX-License-Identifier: Apache-2.0
+ * @file hiking_policy_adapter.cpp
+ * @brief Run the depth encoder and locomotion policy for Hiking.
+ */
 #include "hiking_policy_adapter.h"
-#include "depth_stream.h"
+#include "hiking_depth.h"
 #include "runtime_logger.h"
 #include <Eigen/Geometry>
 #include <algorithm>
@@ -93,7 +97,7 @@ class Hiking final : public PolicyAdapter {
         enc.clip_actions = {1e9};
         enc.action_joint_index.resize(128);
         std::iota(enc.action_joint_index.begin(), enc.action_joint_index.end(), 0);
-        enc.custom_array_dims["depth"] = perception::kStack;
+        enc.custom_array_dims["depth"] = hiking_depth::kStack;
         rl_policy::ObsSegmentConfig segment;
         segment.terms = {"depth"};
         enc.obs_segments.push_back(segment);
@@ -106,10 +110,10 @@ class Hiking final : public PolicyAdapter {
         out.target = rl_policy::ModelOutputTarget::ACTION;
         enc.model_io.outputs.push_back(out);
         encoder_.Init(enc);
-        if (encoder_.ObsDim() != perception::kStack || encoder_.ActionDim() != 128)
+        if (encoder_.ObsDim() != hiking_depth::kStack || encoder_.ActionDim() != 128)
             throw std::runtime_error("Hiking encoder dimensions mismatch");
         actor_input_.resize(896);
-        depth_obs_.resize(perception::kStack);
+        depth_obs_.resize(hiking_depth::kStack);
         previous_.assign(29, 0);
         history_.assign(768, 0);
         runtime_logging::RecordArtifact("policy_aux_model", "hiking_encoder", cfg_.encoder);
@@ -155,8 +159,7 @@ class Hiking final : public PolicyAdapter {
         if (last_time_ >= 0 && r.time < last_time_)
             throw std::runtime_error("Hiking state time reset; re-enter policy");
         last_time_ = r.time;
-        auto observation = hold_input_ ? receiver_.HeldStack(r.time, cfg_.clock) :
-            perception::DepthObservation{receiver_.Stack(r.time, cfg_.clock)};
+        auto observation = receiver_.Observe(r.time, cfg_.clock, hold_input_);
         input_status_.store({observation.frame_age_s, observation.history_delay_s}, std::memory_order_relaxed);
         // SDK base IMU is pelvis-local. Compose the physical yaw-roll-pitch waist chain.
         const double yaw = r.joint_pos[12], roll = r.joint_pos[13], pitch = r.joint_pos[14];
@@ -232,7 +235,7 @@ class Hiking final : public PolicyAdapter {
     bool hold_input_ = false;
     std::atomic<robot_base::PolicyInputStatus> input_status_{};
     Config::HikingConfig cfg_;
-    perception::Receiver receiver_;
+    hiking_depth::Input receiver_;
     rl_policy::PolicyExecutor encoder_;
     Eigen::VectorXf depth_obs_;
     std::vector<int> map_;
