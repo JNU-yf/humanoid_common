@@ -7,6 +7,7 @@
 - `robot_base` — 统一数据结构与 YAML 配置解析
 - `behavior_manager` — FSM 行为管理（POWER_OFF / DAMP / HOME / ZERO / RL / SAFETY）
 - `transport` — 跨进程通信（UDP / SHM 可切换）
+- [`perception`](src/perception/README.md) — 按机器人状态时间订阅深度图与地形高度图
 - `operator_service` — 终端、App、网页和手柄的操作请求、控制权与结果确认
 
 所有机型（g1、asimov、tinker、tiangong、qinglong、go1）共用本模块的二进制，机型差异由各机型仓库的 `config/<robot>.yaml` 描述。

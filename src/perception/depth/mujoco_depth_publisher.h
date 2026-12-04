@@ -1,5 +1,9 @@
-// Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
-// SPDX-License-Identifier: Apache-2.0
+/**
+ * Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
+ * SPDX-License-Identifier: Apache-2.0
+ * @file mujoco_depth_publisher.h
+ * @brief On-demand MuJoCo depth and preview publisher.
+ */
 
 #ifndef MUJOCO_DEPTH_PUBLISHER_H
 #define MUJOCO_DEPTH_PUBLISHER_H
@@ -12,7 +16,8 @@ class MujocoDepthPublisher {
     public:
     explicit MujocoDepthPublisher(std::string endpoint, const SimDepthConfig &config = {});
     ~MujocoDepthPublisher();
-    void Observe(double time, const void *model, const void *data);
+    void Prepare(const void *model);
+    void Observe(double time, const void *data);
 
     private:
     class Impl;

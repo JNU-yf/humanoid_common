@@ -180,15 +180,12 @@ struct Config {
         int interaction_release_frames = 0;
     } stance_motion;
 
-    struct HikingConfig {
-        std::string encoder;
-        std::string encoder_sha256, actor_sha256;
-        std::vector<float> joint_signs;
-        std::string endpoint = "tcp://127.0.0.1:5560";
-        std::string clock = "sim";
-        double timeout_s = .2;
-    } hiking;
-    bool Enabled() const { return !type.empty(); }
+    struct PerceptiveConfig {
+        std::string config_path, adapter_base, robot_dir, stream, endpoint, clock;
+        double timeout_s = 0, dt = 0;
+    } perceptive;
+    bool HasPerception() const { return !perceptive.stream.empty(); }
+    bool Enabled() const { return !type.empty() || HasPerception(); }
 };
 
 /**
