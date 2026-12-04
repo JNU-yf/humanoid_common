@@ -9,7 +9,6 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
-#include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -36,17 +35,6 @@ namespace http = beast::http;
 namespace ws = beast::websocket;
 using Tcp = net::ip::tcp;
 namespace {
-std::string Secret() {
-    unsigned char bytes[24];
-    if (getrandom(bytes, sizeof(bytes), 0) != sizeof(bytes)) throw std::runtime_error("random token unavailable");
-    std::string result;
-    for (auto b : bytes) {
-        result += "0123456789abcdef"[b >> 4];
-        result += "0123456789abcdef"[b & 15];
-    }
-    return result;
-}
-
 void SecureParent(const std::string &path) {
     const auto parent = std::filesystem::path(path).parent_path();
     if (parent.empty()) throw std::runtime_error("operator file requires a parent directory");
@@ -145,6 +133,7 @@ void PreparePairing(Config *config) {
     if (config->credential_file.empty() || config->qr_file.empty() || config->credential_file == config->qr_file ||
         config->credential_file == config->connection_file || config->qr_file == config->connection_file)
         throw std::runtime_error("credential, QR and connection files must be distinct paths");
+    SecureParent(config->connection_file);
     config->token = PersistentSecret(config->credential_file);
     if (!config->admin_password_hash.empty()) {
         if (config->credential_file + ".control" == config->connection_file ||
@@ -370,6 +359,11 @@ void Session::ReadHttp() {
             filename = "teleop.js";
             response->set(http::field::content_type, "text/javascript");
         }
+        if (target == "/booth_scenes.js" || target == "/booth_recorder.js" || target == "/voice_wav.js" ||
+            target == "/forum.js" || target == "/full_audio.js") {
+            filename = target.substr(1);
+            response->set(http::field::content_type, "text/javascript");
+        }
         if (target == "/style.css") {
             filename = "style.css";
             response->set(http::field::content_type, "text/css");
@@ -382,6 +376,10 @@ void Session::ReadHttp() {
             filename = "assets/spacemit-logo.svg";
             response->set(http::field::content_type, "image/svg+xml");
         }
+        boost::system::error_code address_error;
+        const auto peer_address = self->stream_.socket().remote_endpoint(address_error).address();
+        const bool internal = !address_error && peer_address.is_loopback() &&
+            self->request_[http::field::origin].empty();
         if (self->server_.service.Configuration().terminal_only) {
             response->result(http::status::not_found);
             response->body() = "Simulation supports the local terminal only";
@@ -407,6 +405,15 @@ void Session::ReadHttp() {
                 response->set(http::field::content_type, "application/json");
                 response->body() = Json{{"token", config.token}}.dump();
             }
+        } else if ((target == "/api/v1/audio-ticket/device" || target == "/api/v1/audio-ticket/tts") &&
+            self->request_.method() == http::verb::post) {
+            response->result(internal && self->server_.service.TakeAudioTicket(self->request_.body(), target.substr(21)) ?
+                http::status::ok : http::status::forbidden);
+        } else if (target == "/api/v1/booth-narration" && self->request_.method() == http::verb::post) {
+            const auto text = internal ? self->server_.service.TakeBoothNarration(self->request_.body()) : std::nullopt;
+            response->result(text ? http::status::ok : http::status::forbidden);
+            response->set(http::field::content_type, "text/plain; charset=utf-8");
+            response->body() = text.value_or("");
         } else if (self->request_.method() != http::verb::get || filename.empty()) {
             response->result(http::status::not_found);
             response->body() = "Not found";

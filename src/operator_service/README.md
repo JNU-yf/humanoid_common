@@ -316,3 +316,11 @@ TUI 客户端可独立退出、重连，无需重启核心进程。完整重启�
 浏览器触屏回归：`node example/operator_service/test_web_browser.js`，需要 Playwright；
 只连接回环测试页面和模拟状态。`OPERATOR_BROWSER` 指定浏览器，
 `OPERATOR_WEB_TEST_OUTPUT` 指定截图目录。
+
+## 可选展台能力
+
+STATIC 机型用 `operator_service.booth_profile` 指向相对机型 YAML 的步骤文件（title、steps）；每步为 id、label、action、aliases 和可选 text。场景动作必须已注册。公开 catalog.booth 只发布可用步骤及明确口令；实际讲解词留在 HMI。管理员接管后沿用 interaction 请求并携带 booth_step。控制器确认同一序号后，转播进程才可通过回环端点一次性兑换讲解。booth_voice_ticket 只重签该已完成步骤的讲解，不发运动请求。失权撤销票据。
+
+FULL 的 `operator_service.full_audio: true` 启用 audio_ticket（device 或 tts）；设备修改和云朗读由独立的可选音频适配器执行，控制线程不访问网络或声卡。论坛沿用已有策略动作目录、interaction 和 cancel，音频观察者仅使用公开会话。
+
+配置 `operator_service.pairing_profile` 可以把同机不同模式的持久凭据放在各自子目录。connection.json 仍只描述当前实例；切换模式不能继承管理员权限和控制租约。

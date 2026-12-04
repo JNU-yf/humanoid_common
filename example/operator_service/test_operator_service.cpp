@@ -275,6 +275,7 @@ void TestAdministrator() {
     config.control_token = "local-control-test";
     config.admin_password_hash = "pbkdf2-sha256:100000:00112233445566778899aabbccddeeff:"
         "ce640bcfa4ac6c9479894ecb9990fe597e6f6e4f6878e84ebbcce384bbb4f7b2";
+    config.full_audio = true;
     Service service(config);
     const auto browser = service.Open("preview-test-ticket"), terminal = service.Open();
     uint64_t request_id = 0;
@@ -293,7 +294,7 @@ void TestAdministrator() {
     assert(service.Catalog().dump().find(config.admin_password_hash) == std::string::npos);
     assert(call(browser, "status").at("ok"));
     for (const auto *op : {"acquire", "stop", "cancel", "ack", "velocity", "interaction", "planner",
-            "planner_stop"})
+            "planner_stop", "audio_ticket"})
         assert(call(browser, op).at("code") == "admin_required");
     assert(call(browser, "state", {{"state", "POWER_OFF"}}).at("code") == "admin_required");
     assert(call(terminal, "acquire").at("ok"));
@@ -317,7 +318,12 @@ void TestAdministrator() {
     assert(service.PreviewAuthorized("preview-test-ticket") && !service.PreviewAuthorized(config.token));
     assert(call(terminal, "release").at("ok"));
     assert(call(browser, "acquire").at("ok"));
+    const auto device = call(browser, "audio_ticket", {{"kind", "device"}}).at("data").at("ticket").get<std::string>();
+    assert(!service.TakeAudioTicket(device, "tts"));
+    assert(service.TakeAudioTicket(device, "device") && !service.TakeAudioTicket(device, "device"));
+    const auto tts = call(browser, "audio_ticket", {{"kind", "tts"}}).at("data").at("ticket").get<std::string>();
     assert(call(browser, "admin_logout").at("ok"));
+    assert(!service.TakeAudioTicket(tts, "tts"));
     assert(!service.PreviewAuthorized("preview-test-ticket"));
     assert(!service.StatusMessage(browser).at("admin") && !service.Snapshot(browser).owns_control);
     assert(service.Command().key == 0);
@@ -346,6 +352,10 @@ void TestTrajectory() {
         "    catalog_file: linglong.yaml\n    catalog: upper_body_actions\n";
     std::ofstream(root / "linglong.yaml") << "upper_body_actions:\n"
         "  action_names: [wave, bow]\n  actions:\n    wave: {display_name: Wave}\n";
+    std::ofstream(path, std::ios::app) << "operator_service: {booth_profile: booth.yaml}\n";
+    std::ofstream(root / "booth.yaml") << "title: Visitor tour\nsteps:\n"
+        "  - {id: intro, label: Welcome, action: wave, text: Hello, aliases: [Welcome]}\n"
+        "  - {id: bye, label: Goodbye, action: wave, text: Farewell}\n";
     auto config = LoadConfig(path.string());
     assert(config.trajectory_enabled && config.policies.empty());
     assert(config.actions.size() == 2 && config.actions[0].key == "wave");
@@ -391,13 +401,30 @@ void TestTrajectory() {
     assert(!call("velocity", {{"vx", 1}, {"vy", 0}, {"wz", 0}}));
     assert(!call("reference_start"));
     assert(!call("interaction", {{"action", "unknown"}}));
-    assert(call("interaction", {{"action", "wave"}}));
+    const auto booth = service.Catalog().at("booth");
+    assert(booth.at("title") == "Visitor tour" && booth.at("steps").size() == 2);
+    assert(booth.at("steps")[0].at("aliases")[0] == "Welcome");
+    assert(booth.at("steps")[1].at("id") == "bye");
+    assert(!call("interaction", {{"action", "bow"}, {"booth_step", "intro"}}));
+    const auto reply = service.Handle(session, {{"v", 1}, {"id", ++id}, {"op", "interaction"},
+        {"args", {{"action", "wave"}, {"booth_step", "bye"}}}});
+    const auto ticket = reply.at("data").at("booth_ticket").get<std::string>();
+    assert(!service.TakeBoothNarration(ticket));
     service.Tick();
     assert(service.Command().interaction.operation == robot_base::InteractionRequest::Operation::START);
     status.interaction = {service.Command().interaction.sequence, true,
         robot_base::InteractionStatus::Phase::PLAYING, 0.3F, "wave"};
     service.UpdateStatus(status, {});
     assert(service.Snapshot().request.phase == "completed");
+    assert(!service.TakeBoothNarration("wrong-ticket"));
+    assert(service.TakeBoothNarration(ticket).value() == "Farewell");
+    assert(!service.TakeBoothNarration(ticket));
+    const auto action_sequence = service.Command().interaction.sequence;
+    assert(!call("booth_voice_ticket", {{"sequence", 0}}));
+    const auto retry = service.Handle(session, {{"v", 1}, {"id", ++id}, {"op", "booth_voice_ticket"},
+        {"args", {{"sequence", service.Snapshot().request.sequence}}}});
+    assert(service.TakeBoothNarration(retry.at("data").at("ticket")).value() == "Farewell");
+    assert(service.Command().interaction.sequence == action_sequence);
     assert(!call("interaction", {{"action", "bow"}}));
     assert(call("cancel"));
     service.Tick();

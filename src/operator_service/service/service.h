@@ -23,7 +23,14 @@ struct TeleopConfig {
     std::optional<Velocity> slow_limits;
     std::optional<Velocity> fast_limits;
 };
+struct BoothStep {
+    std::string id, label, action, text;
+    std::vector<std::string> aliases;
+};
 struct Config {
+    bool full_audio = false;
+    std::string booth_title;
+    std::vector<BoothStep> booth_steps;
     std::string robot;
     bool terminal_only = true;
     std::string bind_address = "127.0.0.1";
@@ -60,6 +67,7 @@ struct Config {
 Config LoadConfig(const std::string &path);
 std::string DefaultConnectionFile(const std::string &robot);
 void PreparePairing(Config *config);
+std::string Secret();
 std::string PairingSvg(const std::string &url);
 std::string PairingUrl(const Config &config);
 class Service {
@@ -84,9 +92,16 @@ public:
     bool Authenticated(uint64_t session) const;
     bool PreviewAuthorized(const std::string &ticket) const;
     bool PreviewActive() const;
+    std::optional<std::string> TakeBoothNarration(const std::string &ticket);
+    bool TakeAudioTicket(const std::string &ticket, const std::string &kind);
     const Config &Configuration() const { return config_; }
 
 private:
+    std::string audio_ticket_, audio_kind_;
+    double audio_until_ = 0;
+    std::string booth_ticket_, booth_text_;
+    double booth_until_ = 0;
+    uint64_t booth_sequence_ = 0;
     struct Session {
         bool authenticated = false;
         bool admin = false;

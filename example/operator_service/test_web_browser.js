@@ -15,6 +15,8 @@ const root = path.resolve(process.env.OPERATOR_WEB_TEST_ROOT ||
 const output = process.env.OPERATOR_WEB_TEST_OUTPUT;
 const assets = new Map([
     ["/", ["index.html", "text/html"]], ["/app.js", ["app.js", "text/javascript"]],
+    ...["voice_wav.js","booth_recorder.js","booth_scenes.js","forum.js","full_audio.js"]
+        .map(file => ["/" + file, [file, "text/javascript"]]),
     ["/teleop.js", ["teleop.js", "text/javascript"]], ["/style.css", ["style.css", "text/css"]],
     ["/voice/panel.js", ["voice/panel.js", "text/javascript"]],
     ["/voice/panel.css", ["voice/panel.css", "text/css"]],
