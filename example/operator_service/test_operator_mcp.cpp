@@ -366,6 +366,7 @@ int main(int argc, char* argv[]) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
         result = mcp.Call("perform_action", {{"action", "wave"}});
         require(result["isError"] == true && Contains(Text(result), "正在做「Long Wave」"), "busy while playing: " + result.dump());
+        const json long_wave_busy = result;
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
         require(control.cancels() == cancels_before && control.phase() == "PLAYING",
             "a refused request must not drop the running action's lease");
@@ -385,8 +386,14 @@ int main(int argc, char* argv[]) {
             waitpid(hmi, nullptr, WNOHANG) == 0) + ", control has " + control.phase());
 
         // MCP 客户端退出时动作还在做：取消并释放，不留没人续租的动作。
-        result = mcp.Call("perform_action", {{"action", "long_wave"}});
-        require(result["isError"] == false, "perform before exit: " + result.dump());
+        // 手机和 MCP 各自收状态推送。只重试上面验证过的忙回复，此时 MCP 尚未发送 START。
+        const int starts_before_exit = control.starts();
+        const bool settled = Wait([&]() {
+            result = mcp.Call("perform_action", {{"action", "long_wave"}});
+            return result != long_wave_busy;
+        });
+        require(settled && result["isError"] == false, "perform before exit: " + result.dump());
+        require(control.starts() == starts_before_exit + 1, "exactly one new START before exit");
         const int cancels_at_exit = control.cancels();
         mcp.CloseInput();
         require(mcp.WaitExit(5000), "server exits on stdin EOF");

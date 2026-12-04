@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Read-only program follower. Program order, audio and policy come from the robot profile."""
 import hashlib
+import io
 import json
 import logging
 import math
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import wave
@@ -18,7 +20,7 @@ def number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def load_program(file):
+def load_program(file, snapshots):
     file = Path(file).resolve(strict=True)
     program = json.loads(file.read_text())
     steps, assets = {}, {}
@@ -27,11 +29,15 @@ def load_program(file):
     for item in program["steps"]:
         key = item["action"]
         path = (file.parent / item["file"]).resolve(strict=True)
-        if key in steps or not key or path.parent != file.parent or path.stat().st_size > 16 * 1024 * 1024:
+        if key in steps or not key or path.parent != file.parent:
             raise ValueError("invalid forum audio entry")
-        if hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]:
+        with path.open("rb") as source:
+            data = source.read(16 * 1024 * 1024 + 1)
+        if len(data) > 16 * 1024 * 1024:
+            raise ValueError("invalid forum audio entry")
+        if hashlib.sha256(data).hexdigest() != item["sha256"]:
             raise ValueError("forum WAV checksum mismatch")
-        with wave.open(str(path), "rb") as wav:
+        with wave.open(io.BytesIO(data), "rb") as wav:
             duration = wav.getnframes() / wav.getframerate()
             if wav.getcomptype() != "NONE" or wav.getsampwidth() != 2 or not 0 < duration <= 120:
                 raise ValueError("unsupported forum WAV")
@@ -39,7 +45,10 @@ def load_program(file):
         if not number(delay) or not 0 <= delay <= 10:
             raise ValueError("invalid audio delay")
         steps[key] = delay
-        assets[key] = str(path), duration
+        # pw-play opens its argument later; pass it the exact bytes checked above.
+        snapshot = snapshots / f"{len(assets)}.wav"
+        snapshot.write_bytes(data)
+        assets[key] = str(snapshot), duration
     public = {**{k: program[k] for k in ("title", "policy", "interval_s")},
               "steps": [{"action": i["action"], "label": i["label"]} for i in program["steps"]]}
     return public, steps, assets
@@ -263,7 +272,12 @@ class Program:
     def __init__(self, file, connection, console):
         import websocket
         self.websocket = websocket
-        self.public, self.steps, assets = load_program(file)
+        self.snapshots = tempfile.TemporaryDirectory(prefix="forum-audio-")
+        try:
+            self.public, self.steps, assets = load_program(file, Path(self.snapshots.name))
+        except Exception:
+            self.snapshots.cleanup()
+            raise
         self.player = Player(assets)
         self.connection = Path(connection)
         self.endpoint = f"ws://{console[0]}:{console[1]}"
@@ -271,7 +285,11 @@ class Program:
         self.stopped = threading.Event()
         self.value = {"connected": False}
         self.at = 0
-        self.thread = threading.Thread(target=self.follow, daemon=True)
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        with self.snapshots:
+            self.follow()
 
     def publish(self, cue, connected, now=None):
         with self.lock:

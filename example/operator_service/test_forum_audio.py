@@ -1,9 +1,14 @@
 """Exercise the observer against the public status contract without connecting to a motor or audio server."""
 
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
+import sys
+import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+import wave
 
 SPEC = importlib.util.spec_from_file_location(
     "forum_audio", Path(__file__).resolve().parents[2] / "clients/web/voice/forum_audio.py"
@@ -29,6 +34,36 @@ def snapshot(seq, phase, owner="console#1"):
 
 
 class ProgramTest(unittest.TestCase):
+    def test_player_uses_verified_wav_after_profile_update(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            clip = root / "intro.wav"
+            with wave.open(str(clip), "wb") as wav:
+                wav.setparams((1, 2, 8000, 0, "NONE", ""))
+                wav.writeframes(b"\0\0" * 800)
+            verified = clip.read_bytes()
+            profile = root / "program.json"
+            step = {"action": "welcome", "label": "Welcome", "file": clip.name,
+                    "sha256": hashlib.sha256(verified).hexdigest()}
+            profile.write_text(json.dumps({"title": "Forum", "policy": "demo", "interval_s": 5, "steps": [step]}))
+            with patch.dict(sys.modules, {"websocket": Mock(WebSocketException=OSError)}):
+                program = forum.Program(profile, root / "connection.json", ("127.0.0.1", 1))
+                clip.write_bytes(verified[:-2] + b"\x01\x00")
+                with self.assertRaisesRegex(ValueError, "checksum"):
+                    forum.Program(profile, root / "connection.json", ("127.0.0.1", 1))
+            try:
+                with patch.object(forum.subprocess, "Popen") as popen:
+                    program.player.start("welcome", 0)
+                    playback = Path(popen.call_args.args[0][-1])
+                    self.assertEqual(playback.read_bytes(), verified)
+                    program.player.stop("test")
+            finally:
+                # No credential file, so the observer never opens a connection.
+                program.thread.start()
+                program.stop()
+            self.assertFalse(playback.exists())
+            self.assertTrue(clip.exists())
+
     def test_delayed_cue_and_matching_completion(self):
         player = Mock(phase="playing")
         follower = forum.Follower(snapshot(5, "PLAYING"), player, 0, "demo", {"welcome": 2.0})
