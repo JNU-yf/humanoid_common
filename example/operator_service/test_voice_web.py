@@ -11,6 +11,8 @@
 ptt_chat 起不来或中途退出（比如没网）：控制台照常转发，语音显示不可用，隔一会儿重启；重启后对话编号接着排。
 """
 
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -25,7 +27,10 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import wave
+from http.client import HTTPSConnection
 from pathlib import Path
+from unittest.mock import patch
 
 SERVER = Path(__file__).resolve().parents[2] / "clients" / "web" / "voice" / "ptt_server.py"
 
@@ -52,6 +57,11 @@ for line in sys.stdin:
     note(line.split(" ")[0])
     if line == "quit":
         break
+    if line.startswith("speak "):
+        turn += 1
+        note(line)
+        emit(type="state", id=turn, state="idle")
+        continue
     if not line.startswith("wav "):
         continue
     turn += 1
@@ -143,6 +153,9 @@ class FakeConsoleHandler(socketserver.StreamRequestHandler):
                 self.connection.sendall(data[::-1])  # 每块倒序回显：收到的一定是控制台处理过的，不是原样折回
         if target == "/api/v1/local-session":
             body = b'{"token":"console-secret"}'  # 真的服务对本机对端 + localhost Host 才发；这里一律发，看代理拦不拦
+        elif target == "/api/v1/booth-narration" and method == "POST" and self.rfile.read(
+                int(headers["content-length"])) == b"a" * 48:
+            body = b"Welcome"
         elif target == "/" and method == "GET":
             body = self.server.index
         else:
@@ -176,7 +189,63 @@ def request(url, method="GET", body=None, headers=None):
         return e.code, dict(e.headers), e.read()
 
 
+def pairing_window_checks(work, console_port):
+    # Exercise the actual TLS handler; advance only its cooldown clock.
+    sys.path.insert(0, str(SERVER.parent))
+    try:
+        import console_options
+        import ptt_server
+    finally:
+        sys.path.pop(0)
+
+    address = ("127.0.0.1", console_port)
+    alias = b"a" * 32
+    digest, connection = work / "digest", work / "public.json"
+    digest.write_text(hashlib.sha256(alias).hexdigest())
+    connection.write_text(json.dumps(dict(v=1, endpoint=f"ws://127.0.0.1:{console_port}",
+                                          token="private", public_token="public-token-for-test")))
+    for path in (digest, connection):
+        path.chmod(0o600)
+    options = console_options.Options(address, connection, digest)
+    handler = ptt_server.make_handler(None, None, address, options=options)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(work / "cert.pem", work / "key.pem")
+    client_tls = ssl.create_default_context(cafile=str(work / "cert.pem"))
+    with ptt_server.make_server("127.0.0.1:0", handler) as server:
+        server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        port = server.server_port
+
+        def exchange(body, peer="127.0.0.1"):
+            client = HTTPSConnection("localhost", port, context=client_tls, source_address=(peer, 0), timeout=3)
+            try:
+                client.request("POST", "/voice/api/pair", body, {"Origin": f"https://localhost:{port}"})
+                with client.getresponse() as response:
+                    return response.status
+            finally:
+                client.close()
+
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(console_options, "monotonic", return_value=100) as clock:
+                for _ in range(12):
+                    check(exchange(alias) == 200, "正常扫码不消耗失败额度")
+                for _ in range(10):
+                    check(exchange(b"b" * 32) == 401, "无效配对码应返回 401")
+                status = exchange(alias)
+                check(status == 429, f"同一来源失败达到上限后应返回 429，实际 {status}")
+                check(exchange(alias, "127.0.0.2") == 200, "其他来源仍能配对")
+                clock.return_value = 159
+                check(exchange(alias) == 429, "冷却期未结束")
+                clock.return_value = 160
+                check(exchange(alias) == 200, "冷却期结束后可再次扫码")
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def main():
+    console_only_checks()
     work = Path(tempfile.mkdtemp(prefix="ptt-web-test."))
     (work / "fake_chat.py").write_text(FAKE_CHAT)
     console = FakeConsole()
@@ -184,13 +253,16 @@ def main():
     console_port = console.server_address[1]
     connection = work / "connection.json"
     connection.write_text(json.dumps({"v": 1, "endpoint": f"ws://127.0.0.1:{console_port}", "token": "optoken-one"}))
+    asr = work / "asr_file_demo"
+    asr.write_text("#!/bin/sh\n[ -s \"$1\" ] && [ \"$2 $3\" = \"--provider cpu\" ] && echo '文本: 介绍 K3'\n")
+    asr.chmod(0o700)
     port, redirect_port = free_port(), free_port()
     base = f"http://127.0.0.1:{port}"
     server = subprocess.Popen(
         [sys.executable, str(SERVER), "--listen", f"127.0.0.1:{port}", "--operator-connection", str(connection),
          "--console", f"127.0.0.1:{console_port}",
          "--upload-dir", str(work / "up"), "--idle-reset", "2",
-         "--actions", "wave=挥手,heart=比心",
+         "--actions", "wave=挥手,heart=比心", "--booth-narration", "--booth-asr", str(asr),
          "--redirect-listen", f"127.0.0.1:{redirect_port}", "--redirect-to", "https://robot.example:8443/",
          "--", sys.executable, str(work / "fake_chat.py"), str(work)],
         stdout=open(work / "server.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
@@ -198,7 +270,8 @@ def main():
     # 同一个假控制台再起一个 TLS 实例（机器人上就是这样跑的），只测转发
     tls_port = free_port()
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
-                    "-keyout", str(work / "key.pem"), "-out", str(work / "cert.pem")], check=True, capture_output=True)
+                    "-addext", "subjectAltName=DNS:localhost", "-keyout", str(work / "key.pem"),
+                    "-out", str(work / "cert.pem")], check=True, capture_output=True)
     (work / "tls").mkdir()
     tls_server = subprocess.Popen(
         [sys.executable, str(SERVER), "--listen", f"127.0.0.1:{tls_port}", "--operator-connection", str(connection),
@@ -296,6 +369,8 @@ def main():
         with urllib.request.urlopen(f"https://127.0.0.1:{tls_port}/", context=insecure, timeout=10) as r:
             check(r.status == 200, "明文乱连之后 TLS 照常")
 
+        pairing_window_checks(work, console_port)
+
         # 语音面板文件
         for path, kind in (("panel.js", "javascript"), ("panel.css", "text/css")):
             code, headers, _ = request(f"{base}/voice/{path}")
@@ -373,6 +448,23 @@ def main():
         check(s["resets"] == [2], f"resets: {s['resets']}")
         check("reset" in (work / "commands").read_text().split(), "ptt_chat 应收到 reset")
 
+        memory = io.BytesIO()
+        with wave.open(memory, "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            audio.writeframes(bytes(3200))
+        endpoint = f"{base}/voice/api/booth-transcribe?client={a}"
+        check(request(endpoint, "POST", memory.getvalue(), token)[0] == 409, "识别须持有话筒")
+        check(api("press", a, "POST")["ok"], "占用展台话筒")
+        check(request(endpoint, "POST", WAV, token)[0] == 422, "拒绝无效 PCM")
+        check(api("press", a, "POST")["ok"], "错误后释放话筒")
+        check(api("booth-transcribe", a, "POST", memory.getvalue())["text"] == "介绍 K3", "本机转写")
+        check(len(api("status", a)["history"]) == 2 and not list((work / "up").glob("tmp*.wav")),
+              "展台 ASR 不产生聊天或保留临时音频")
+        check(request(f"{base}/api/v1/booth-narration", "POST", b"a" * 48, token)[0] == 404, "不转发兑换接口")
+        check(api("booth-narration", a, "POST", b"a" * 48)["ok"], "信任的动作讲解票兑换后朗读")
+        wait(a, lambda s: s["state"] == "idle" and len(s["history"]) == 3, "讲解完成")
+        check("speak Welcome" in (work / "commands").read_text(), "仅朗读服务端文案")
+
         # 重新配对换了令牌：旧令牌失效，新令牌可用
         time.sleep(0.01)
         connection.write_text(json.dumps({
@@ -412,6 +504,57 @@ def main():
     shutil.rmtree(work)
     restart_checks()
     print("ptt_web: all checks passed")
+
+
+def console_only_checks():
+    """网页代理在未配置语音引擎时仍工作，语音 API 明确不可用。"""
+    work = Path(tempfile.mkdtemp(prefix="ptt-web-console-only."))
+    console = FakeConsole()
+    threading.Thread(target=console.serve_forever, daemon=True).start()
+    connection = work / "connection.json"
+    connection.write_text(json.dumps({"v": 1, "token": "console-only-token"}))
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    server = subprocess.Popen(
+        [sys.executable, str(SERVER), "--listen", f"127.0.0.1:{port}",
+         "--operator-connection", str(connection), "--console",
+         f"127.0.0.1:{console.server_address[1]}", "--console-only"],
+        stdout=open(work / "server.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
+    token = {"X-Operator-Token": "console-only-token"}
+    try:
+        code, body = None, b""
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if server.poll() is not None:
+                break
+            try:
+                code, _, body = request(base + "/")
+                if code == 200:
+                    break
+            except OSError:
+                time.sleep(0.02)
+        check(code == 200 and body == console.index, f"无语音模式仍转发控制台: {code}")
+        for path in ("info?client=consoleonly1", "status?client=consoleonly1&since=-1"):
+            code, _, data = request(f"{base}/voice/api/{path}", headers=token)
+            check(code == 503 and json.loads(data).get("ok") is False,
+                  f"无语音模式 GET {path} 应返回 503: {code} {data}")
+        code, _, data = request(f"{base}/voice/api/booth-narration?client=consoleonly1", "POST",
+                                "展台介绍".encode(), token)
+        check(code == 503 and json.loads(data).get("ok") is False,
+              f"无语音模式直接朗读应返回 503: {code} {data}")
+    except Exception as error:
+        log = (work / "server.log").read_text() if (work / "server.log").exists() else ""
+        print(f"FAIL: {type(error).__name__}: {error}\n--- {log} ---", file=sys.stderr)
+        if server.poll() is None:
+            os.killpg(server.pid, signal.SIGKILL)
+        raise
+    finally:
+        if server.poll() is None:
+            server.send_signal(signal.SIGTERM)
+            server.wait(timeout=10)
+        console.shutdown()
+        console.server_close()
+    shutil.rmtree(work)
 
 
 def restart_checks():

@@ -9,6 +9,11 @@
   <link rel="stylesheet" href="/style.css">
   <script src="/vendor/lucide.min.js" defer></script>
   <script src="/teleop.js" defer></script>
+  <script src="/voice_wav.js" defer></script>
+  <script src="/booth_recorder.js" defer></script>
+  <script src="/forum.js" defer></script>
+  <script src="/full_audio.js" defer></script>
+  <script src="/booth_scenes.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body data-view="control" data-mode="voice" data-input-mode="buttons">
@@ -104,6 +109,30 @@
           <button id="start-reference" class="reference-button primary" hidden><i data-lucide="play"></i>开始参考动作</button>
           <div class="progress-row"><progress id="progress" max="1" value="0"></progress><span id="progress-label">0%</span></div>
           <div class="request"><span>最近请求</span><strong id="request">暂无操作</strong></div>
+        </section>
+        <section id="forum" hidden>
+          <h2>论坛节目</h2><label>从哪一段开始 <select id="forum-step"></select></label>
+          <button id="forum-once">播放本段</button><button id="forum-loop">循环节目</button>
+          <button id="forum-stop">停止节目</button><p id="forum-note" role="status"></p>
+        </section>
+        <section id="full-audio" hidden>
+          <h2>现场音频</h2><button id="audio-refresh">读取输出设备</button>
+          <label>扬声器 <select id="audio-device"></select></label><button id="audio-select">切换输出</button>
+          <label>音量（%） <input id="audio-volume" type="number" min="0" max="100" step="1"></label>
+          <button id="audio-set">设置音量</button>
+          <label>云端朗读 <input id="audio-text" maxlength="4000" autocomplete="off"></label>
+          <button id="audio-speak">朗读</button><button id="audio-retry" hidden>重试上次朗读</button>
+          <p id="audio-note" role="status"></p>
+        </section>
+        <section id="booth-scenes" hidden>
+          <div class="section-heading"><h2 id="booth-title">展台讲解</h2><span>手动执行步骤</span></div>
+          <div id="booth-actions"></div>
+          <label for="booth-command">展台口令</label>
+          <input id="booth-command" type="text" maxlength="128" autocomplete="off">
+          <button id="booth-send" type="button">执行口令</button>
+          <button id="booth-record" type="button" hidden>按住说展台口令</button>
+          <button id="booth-retry" type="button" hidden>仅重试讲解</button>
+          <p id="booth-status" role="status"></p>
         </section>
       </div>
       <section class="motion" aria-label="移动控制">

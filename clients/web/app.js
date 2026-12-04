@@ -9,10 +9,50 @@ try {
   if (token) sessionStorage.setItem("operator.session", token);
   else token = sessionStorage.getItem("operator.session") || "";
 } catch (_) { /* Browser privacy mode can disable tab storage. */ }
+const pairedAlias = new URLSearchParams(location.hash.slice(1)).get("pair") || "";
+async function exchangeAlias() {
+  if (!pairedAlias || location.protocol !== "https:") return false;
+  try {
+    const r = await fetch("/voice/api/pair", {method:"POST", body:pairedAlias, cache:"no-store"});
+    if (!r.ok) return false;
+    const next = (await r.json()).public_token;
+    if (typeof next !== "string" || !next) return false;
+    token = next;
+    try { sessionStorage.setItem("operator.session", token); } catch (_) {}
+    return true;
+  } catch (_) { return false; }
+}
 let lastActionCatalog = "", lastPolicyCatalog = "", lastPlannerCatalog = "";
 let lastVelocityCatalog = "";
 let requestedPreset = "";
 let previewTicket = "";
+const booth = window.OperatorBooth?.mount($, () => document.createElement("button"),
+  step => request("interaction", {action:step.action, booth_step:step.id}), async ticket => {
+    const response = await fetch("/voice/api/booth-narration?client=booth-web", {
+      method:"POST", headers:{"X-Operator-Token":token}, body:ticket, cache:"no-store"
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || "语音服务不可用");
+    }
+  }, async sequence => (await call("booth_voice_ticket", {sequence})).data.ticket);
+if (booth && window.OperatorBoothRecorder && window.isSecureContext && navigator.mediaDevices?.getUserMedia) {
+  window.OperatorBoothRecorder($("booth-record"), $("booth-status"), booth, () => token);
+}
+const forum = window.OperatorForum?.mount($, async () => {
+  const r = await fetch("/voice/api/forum", {headers:{"X-Operator-Token":token}, cache:"no-store"});
+  if (!r.ok) throw new Error("节目服务未连接");
+  return r.json();
+}, action => request("interaction", {action}), () => request("cancel"));
+const fullAudio = window.OperatorFullAudio?.mount($, async (kind, payload) => {
+  const grant = await call("audio_ticket", {kind});
+  const r = await fetch("/voice/api/full-audio?client=audio-web", {method:"POST", cache:"no-store",
+    headers:{"X-Operator-Token":token,"Content-Type":"application/json"},
+    body:JSON.stringify({ticket:grant.data.ticket, kind, payload})});
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || "音频服务不可用");
+  return data;
+});
 const motion = new window.OperatorTeleop.Motion();
 const keys = new Set();
 const pointers = new Map();
@@ -118,7 +158,10 @@ function connect() {
       tell("已连接，尚未申请控制权"); render();
     } catch (e) {
       if (socket !== current) return;
-      if (e.code === "unauthorized") connectionWanted = false;
+      if (e.code === "unauthorized") {
+        const previous = token;
+        connectionWanted = !!pairedAlias && await exchangeAlias() && token !== previous;
+      }
       closeConnection();
       if (connectionWanted) scheduleReconnect();
       else { tell(e.message); $("login").hidden = false; }
@@ -422,6 +465,15 @@ function render() {
   $("start-planner").disabled = !rl || busy || engaged || actionBusy || !selectedPlanner;
   $("stop-planner").disabled = !rl || busy || !plannerShown;
   $("start-action").disabled = !actionReady || busy || actionBusy || engaged || !actions.length;
+  const full = !!(online && owns && status.admin && !trajectory && !fault?.active && !fault?.latched && !document.hidden &&
+    !suspended && document.body.dataset.mode === "control");
+  forum?.(full && status.state === "RL" && !!catalog?.full_audio,
+    {policy:status?.policy, request:status?.request, interaction:status?.interaction, actions:actions.map(a => a.key)},
+    !!(busy || actionBusy || engaged));
+  fullAudio?.(full && !!catalog?.full_audio);
+  booth?.update(catalog?.booth, !!(online && status?.admin && owns && trajectory &&
+    document.body.dataset.mode === "control" && !document.hidden && !suspended && !fault?.active && !fault?.latched && status.state === "TRAJECTORY"),
+    !$("start-action").disabled, status?.request);
   $("cancel-action").disabled = !actionReady || busy || !actionBusy;
   $("start-reference").hidden = trajectory || !p?.manual_reference;
   $("start-reference").disabled = !rl || busy;
@@ -829,6 +881,9 @@ async function initialize() {
     fetch('/downloads/SpacemiT-Operator.apk', {method:'HEAD', cache:'no-store'})
       .then(response => { $("download-app").hidden = !response.ok; })
       .catch(() => {});
+  }
+  if (pairedAlias && !(await exchangeAlias())) {
+    $("login").hidden = false; tell("当前模式未就绪，请稍后重新扫码。"); return;
   }
   if (!token) {
     try {

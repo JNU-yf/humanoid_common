@@ -32,8 +32,12 @@ import subprocess
 import sys
 import threading
 import time
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from booth_asr import BoothAsr
+from console_options import Options
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
@@ -42,7 +46,8 @@ STATIC = {"panel.js": ("panel.js", "text/javascript; charset=utf-8"),
           "panel.css": ("panel.css", "text/css; charset=utf-8")}
 # 控制台只给本机用的入口：对端是本机且 Host 是 localhost 时直接发配对令牌（server.cpp）。经本服务转发时对端就是本机，
 # Host 又由请求方决定，转发出去等于把令牌发给局域网里任何人，所以一律不转发。
-BLOCKED = ("/api/v1/local-session", "/pairing.svg")
+BLOCKED = ("/api/v1/local-session", "/pairing.svg", "/api/v1/booth-narration",
+           "/api/v1/audio-ticket/device", "/api/v1/audio-ticket/tts")
 TUNNEL_IDLE_S = 120           # 转发的连接两头都这么久没数据就断开（控制台的 WebSocket 一直有状态推送）
 MAX_UPLOAD = 2 * 1024 * 1024  # 16 kHz 单声道 16 位约 60 s
 KEEP_UPLOADS = 20
@@ -267,6 +272,27 @@ class Robot:
             self._changed()
             return turn_id, ""
 
+    def narrate(self, client, text):
+        if not text.strip() or len(text.encode()) > 12000 or any(c in text for c in "\r\n\0"):
+            return False
+        with self.cond:
+            if not self.ready or self._holder_active() is not None or self.state != "idle":
+                return False
+            try:
+                self.proc.stdin.write(f"speak {text}\n")
+                self.proc.stdin.flush()
+            except (OSError, ValueError):
+                return False
+            self.next_id += 1
+            turn = self.next_id
+            self.turns = {k: v for k, v in self.turns.items() if k > turn - KEEP_TURNS}
+            self.turns[turn] = {"owner": client, "heard": None, "live": "", "reply": text, "pending": [],
+                                "lookups": [], "tools": [], "started": time.monotonic(), "wall": time.time()}
+            self.state = "speaking"
+            self.last_activity = time.monotonic()
+            self._changed()
+            return True
+
     def status(self, client, since, timeout):
         with self.cond:
             changed = self.cond.wait_for(lambda: self.seq != since, timeout=timeout)
@@ -315,7 +341,8 @@ class OperatorToken:
     def check(self, presented):
         with self.lock:
             try:
-                mtime = self.path.stat().st_mtime_ns
+                stat = self.path.stat()
+                mtime = (stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns)
                 if mtime != self.mtime:
                     connection = json.loads(self.path.read_text())
                     self.token = str(connection.get("public_token", connection.get("token", "")))
@@ -404,7 +431,7 @@ def make_server(listen, handler):
     return Server((host, int(port)), handler)
 
 
-def make_handler(robot, operator_token, console):
+def make_handler(robot, operator_token, console, booth_narration=False, booth_asr=None, options=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "ptt_web"
         sys_version = ""
@@ -436,8 +463,11 @@ def make_handler(robot, operator_token, console):
                 return None, {}
             return url.path[len(VOICE):], {k: v[-1] for k, v in parse_qs(url.query).items()}
 
+        def _still_paired(self):
+            return operator_token.check(self.headers.get("X-Operator-Token", ""))
+
         def _authorized(self):
-            if operator_token.check(self.headers.get("X-Operator-Token", "")):
+            if self._still_paired():
                 return True
             self._reply(401, {"ok": False, "error": "请先扫码配对机器人"})
             return False
@@ -479,11 +509,23 @@ def make_handler(robot, operator_token, console):
             elif route in STATIC:
                 name, content_type = STATIC[route]
                 self._reply(200, (HERE / name).read_bytes(), content_type)
+            elif route == "api/forum":
+                if self._authorized():
+                    if options and options.forum:
+                        self._reply(200, options.forum.status())
+                    else:
+                        self._reply(503, {"error": "论坛节目未启用"})
             elif route == "api/info":
                 if self._authorized():
-                    self._reply(200, robot.info())
+                    if robot is None:
+                        self._reply(503, {"ok": False, "error": "语音服务未配置"})
+                    else:
+                        self._reply(200, robot.info())
             elif route == "api/status":
                 if not self._authorized():
+                    return
+                if robot is None:
+                    self._reply(503, {"ok": False, "error": "语音服务未配置"})
                     return
                 try:
                     since = int(query.get("since", "-1"))
@@ -498,17 +540,84 @@ def make_handler(robot, operator_token, console):
             if route is None:
                 self._proxy()
                 return
+            if route == "api/pair":
+                self.close_connection = True
+                if not isinstance(self.connection, ssl.SSLSocket) or not options:
+                    self._reply(403, {"ok": False})
+                    return
+                host = self.headers.get("Host", "")
+                if self.headers.get_all("Origin") != ["https://" + host] or self.headers.get("Transfer-Encoding"):
+                    self._reply(403, {"ok": False})
+                    return
+                lengths = self.headers.get_all("Content-Length", [])
+                if len(lengths) != 1 or not lengths[0].isdigit() or len(lengths[0]) > 3 or int(lengths[0]) > 128:
+                    self._reply(400, {"ok": False})
+                    return
+                self._reply(*options.pair(self.rfile.read(int(lengths[0])), self.client_address[0]))
+                return
             client = query.get("client", "")
-            if route not in ("api/press", "api/release", "api/audio") or not 8 <= len(client) <= 64:
+            if route not in ("api/press", "api/release", "api/audio", "api/full-audio",
+                             "api/booth-transcribe", "api/booth-narration") or not 8 <= len(client) <= 64:
                 self._reply(404, {"ok": False})
                 return
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_UPLOAD:
-                self._reply(413, {"ok": False, "error": "录音太长"})
-                self.close_connection = True
+            self.close_connection = True
+            if not self._authorized():
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self._reply(400, {"ok": False, "error": "无效的请求长度"})
+                return
+            limit = {"api/booth-narration": 48, "api/full-audio": 20000}.get(route, MAX_UPLOAD)
+            if not 0 <= length <= limit:
+                self._reply(413, {"ok": False, "error": "请求过长"})
                 return
             body = self.rfile.read(length) if length else b""
-            if not self._authorized():
+            if route == "api/full-audio":
+                result = options.full_audio(body, self._still_paired) if options else (503, {"error": "音频服务未配置"})
+                self._reply(*result)
+                return
+            if route == "api/booth-narration":
+                if not console or (not booth_narration and not (options and options.tts)):
+                    self._reply(503, {"ok": False, "error": "展台讲解未启用"})
+                    return
+                # The HMI supplies the configured text only after control confirms this exact action.
+                if len(body) != 48 or any(c not in b"0123456789abcdef" for c in body):
+                    self._reply(400, {"ok": False, "error": "无效的展台请求"})
+                    return
+                upstream = HTTPConnection(*console, timeout=2)
+                try:
+                    upstream.request("POST", "/api/v1/booth-narration", body=body)
+                    response = upstream.getresponse()
+                    if response.status != 200:
+                        self._reply(409, {"ok": False, "error": "动作未确认或讲解请求已失效"})
+                        return
+                    text = response.read(12001).decode("utf-8")
+                except (OSError, HTTPException, UnicodeError):
+                    self._reply(502, {"ok": False, "error": "控制台没有响应"})
+                    return
+                finally:
+                    upstream.close()
+                if options and options.tts:
+                    try:
+                        options.tts.handle({"text": text}, self._still_paired)
+                    except (RuntimeError, ValueError, OSError):
+                        self._reply(503, {"ok": False, "error": "讲解未完成，请检查云端或扬声器"})
+                        return
+                    self._reply(200, {"ok": True})
+                    return
+                ok = robot.narrate(client, text)
+                self._reply(200 if ok else 409, {"ok": ok, "error": "" if ok else "语音引擎未就绪或正忙"})
+                return
+            if robot is None:
+                self._reply(503, {"ok": False, "error": "语音服务未配置"})
+                return
+            if route == "api/booth-transcribe":
+                if booth_asr is None:
+                    robot.release(client)
+                    self._reply(503, {"ok": False, "error": "本展台未启用录音识别，请输入文字"})
+                else:
+                    self._reply(*booth_asr.transcribe(robot, client, body))
                 return
             peer = self.client_address[0]
             if route == "api/press":
@@ -542,6 +651,13 @@ def main():
                              "~/.local/state/humanoid-operator/<robot>/connection.json")
     parser.add_argument("--console", default=None,
                         help="机器人控制台 HOST:PORT，/voice/ 以外的请求转发过去，例如 127.0.0.1:8765 (默认: 不转发)")
+    parser.add_argument("--console-only", action="store_true", help="只转播控制台，不启动语音引擎")
+    parser.add_argument("--pairing-digest", type=Path, help="固定二维码配对秘密的 SHA-256 文件（0600）")
+    parser.add_argument("--full-audio", action="store_true", help="允许 FULL 管理员设置系统输出和音量")
+    parser.add_argument("--cloud-tts", action="store_true", help="启用 FULL 主动朗读和 STATIC 已确认文案的云端合成")
+    parser.add_argument("--forum-program", type=Path, help="使用机型节目单启动只读音频跟随器")
+    parser.add_argument("--booth-asr", type=Path, help="本机 asr_file_demo 的绝对路径，仅转写展台口令")
+    parser.add_argument("--booth-narration", action="store_true", help="已确认 ptt_chat 支持 speak 时启用展台讲解")
     parser.add_argument("--upload-dir", default=None,
                         help=f"录音存放目录，只留最近 {KEEP_UPLOADS} 段 (默认: $XDG_RUNTIME_DIR/ptt_web)")
     parser.add_argument("--max-hold", type=int, default=15, help="最长按住秒数 (默认: 15)")
@@ -559,7 +675,16 @@ def main():
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- ptt_chat 命令行")
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
-    if not command:
+    if args.booth_narration and (not args.console or args.console_only):
+        parser.error("--booth-narration 需要 --console 和语音引擎")
+    if args.booth_asr and (args.console_only or not args.booth_asr.is_absolute() or
+                           not args.booth_asr.is_file() or not os.access(args.booth_asr, os.X_OK)):
+        parser.error("--booth-asr 需要启用语音并提供可执行文件的绝对路径")
+    if args.console_only and not args.console:
+        parser.error("--console-only 需要 --console HOST:PORT")
+    if args.console_only and command:
+        parser.error("--console-only 不能同时指定 ptt_chat 命令行")
+    if not args.console_only and not command:
         parser.error("缺少 ptt_chat 命令行")
     if bool(args.tls_cert) != bool(args.tls_key):
         parser.error("--tls-cert 和 --tls-key 要一起给")
@@ -577,12 +702,23 @@ def main():
         if not host or not port.isdigit():
             parser.error("--console 要写成 HOST:PORT")
         console = (host.strip("[]"), int(port))
-    upload_dir = Path(args.upload_dir or os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ptt_web"))
-    upload_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    actions = dict(item.split("=", 1) if "=" in item else (item, item)
-                   for item in (part.strip() for part in args.actions.split(",")) if item)
-    robot = Robot(command, upload_dir, args.max_hold, args.idle_reset, args.chat_log, actions, args.restart_delay)
-    server = make_server(args.listen, make_handler(robot, OperatorToken(args.operator_connection), console))
+    robot = None
+    if not args.console_only:
+        upload_dir = Path(args.upload_dir or os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ptt_web"))
+        upload_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        actions = dict(item.split("=", 1) if "=" in item else (item, item)
+                       for item in (part.strip() for part in args.actions.split(",")) if item)
+        robot = Robot(command, upload_dir, args.max_hold, args.idle_reset, args.chat_log, actions, args.restart_delay)
+    forum = None
+    if args.forum_program:
+        if not console or console[0] != "127.0.0.1":
+            parser.error("--forum-program requires a loopback console")
+        from forum_audio import Program
+        forum = Program(args.forum_program, args.operator_connection, console)
+    options = Options(console, args.operator_connection, args.pairing_digest, args.full_audio, args.cloud_tts, forum)
+    handler = make_handler(robot, OperatorToken(args.operator_connection), console, args.booth_narration,
+                           BoothAsr(args.booth_asr) if args.booth_asr else None, options)
+    server = make_server(args.listen, handler)
     redirect = None
     if args.redirect_listen:
         redirect = make_server(args.redirect_listen, make_redirect_handler(args.redirect_to))
@@ -596,11 +732,16 @@ def main():
     target = f"控制台 {args.console}" if console else "不转发控制台"
     log(f"监听 {'https' if tls else 'http'}://{args.listen}，语音面板 {VOICE}panel.js，{target}")
     try:
+        if forum:
+            forum.thread.start()
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        robot.stop()
+        if forum:
+            forum.stop()
+        if robot is not None:
+            robot.stop()
         server.server_close()
         if redirect is not None:
             redirect.shutdown()

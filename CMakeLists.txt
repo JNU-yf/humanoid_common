@@ -317,6 +317,7 @@ set(OPERATOR_WEB_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/operator_web")
 file(GLOB_RECURSE _operator_web_files CONFIGURE_DEPENDS
     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/clients/web"
     "${CMAKE_CURRENT_SOURCE_DIR}/clients/web/*")
+list(FILTER _operator_web_files EXCLUDE REGEX "(^|/)__pycache__/|[.]pyc$")
 foreach(_operator_web_file IN LISTS _operator_web_files)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/clients/web/${_operator_web_file}"
         "${OPERATOR_WEB_BUILD_DIR}/${_operator_web_file}" COPYONLY)
@@ -354,7 +355,8 @@ target_link_libraries(hmi_gamepad PRIVATE operator_client yaml-cpp Threads::Thre
 install(TARGETS hmi_gamepad operator_audio RUNTIME DESTINATION bin)
 install(TARGETS operator_client LIBRARY DESTINATION lib)
 install(FILES include/operator_client.h include/operator_types.h DESTINATION include)
-install(DIRECTORY clients/web/ DESTINATION share/humanoid_common/operator_web)
+install(DIRECTORY clients/web/ DESTINATION share/humanoid_common/operator_web
+    PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE)
 install(FILES "${LUCIDE_JS}" DESTINATION share/humanoid_common/operator_web/vendor)
 install(FILES "${LUCIDE_LICENSE}" DESTINATION share/humanoid_common/operator_web/vendor
     RENAME LICENSE.lucide)
@@ -561,6 +563,8 @@ if(BUILD_TESTS)
     if(OPERATOR_NODE_EXECUTABLE)
         add_test(NAME operator_web COMMAND ${OPERATOR_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/example/operator_service/test_web.js)
+        add_test(NAME operator_web_booth COMMAND ${OPERATOR_NODE_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/example/operator_service/test_web_booth.js)
         add_test(NAME operator_web_connection COMMAND ${OPERATOR_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/example/operator_service/test_web_connection.js)
     endif()
@@ -616,6 +620,10 @@ if(BUILD_TESTS)
 
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        foreach(_test IN ITEMS audio_control cloud_tts forum_audio)
+            add_test(NAME operator_${_test} COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/example/operator_service/test_${_test}.py)
+        endforeach()
         add_test(NAME operator_voice_web COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/example/operator_service/test_voice_web.py)
         set_tests_properties(operator_voice_web PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)

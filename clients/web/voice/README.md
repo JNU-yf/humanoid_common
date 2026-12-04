@@ -1,7 +1,7 @@
 # Web 语音接入
 
 `panel.js` / `panel.css` 是操作网页的语音面板，复用网页的配对状态和机器人状态。
-`ptt_server.py` 提供 HTTPS、录音接口和 `ptt_chat` 子进程管理；只有 Python 标准库依赖。
+`ptt_server.py` 提供 HTTPS、录音接口和 `ptt_chat` 子进程管理；普通 PTT 路径只依赖 Python 标准库。
 它不直接写 transport，不替代 HMI 服务，也不自动改变机器人状态。
 
 ```text
@@ -46,3 +46,15 @@ python3 example/operator_service/test_voice_web.py
 
 测试使用假的控制服务和语音引擎，覆盖 HTTPS/WebSocket 转发、配对隔离、录音互斥、
 流式回复、子进程恢复及资源回收；不加载模型、不访问机器人。
+
+## 展台和论坛
+
+`--console-only --console 127.0.0.1:PORT` 仅转发网页和 WSS，无需 ptt_chat；不带附加选项时不录音、不出声。指定 `--pairing-digest FILE` 后，HTTPS 同源 POST 的固定扫码别名只能换取当前 HMI 的公开令牌。设备私钥、二维码和签票端点不会通过代理发布。
+
+固定码配对按直连客户端 IP 计数：从第一次输错起 60 秒内累计 10 次失败，此后返回 HTTP 429，窗口结束后可以重新扫码。正常扫码不计数；如果多台手机共用同一个出口 IP，它们共享额度。
+
+- `--booth-asr /path/to/asr_file_demo`：与语音引擎共用话筒占用，单次录音只做本地转写。网页按完整、不歧义的别名复用同一手动步骤入口；失权后的转写结果作废。
+- `--booth-narration`：需要支持 speak 的 ptt_chat。通用 relay 从 HMI 一次性兑换已确认的配置文案，不接受浏览器传入的替代文案。
+- `--forum-program FILE`：额外依赖 websocket-client、pw-play。只读观察者按当前公开请求和动作开始播放经摘要校验的音轨。网页使用动作结束和播放器正常退出两项结果决定是否继续。
+- `--full-audio`：PipeWire / WirePlumber 输出设备和音量，操作前重新确认设备身份。仅 FULL 管理员可申请设备票。
+- `--cloud-tts`：启用 K3 使用的云端供应商；单个请求最多 4000 字符。FULL 手动朗读或 STATIC 已确认的配置讲解可用；不会自动触发动作。凭据只从服务环境读取。测试替换云端服务和播放器，不产生费用。

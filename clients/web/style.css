@@ -282,3 +282,5 @@ body[data-trajectory="true"] .status-band { grid-template-columns: repeat(3, min
 #camera-preview { margin: .6rem 0; }
 #camera-preview small { display: block; color: var(--muted); }
 #camera-frame { max-width: 100%; height: auto; max-height: 24svh; object-fit: contain; }
+
+#booth-actions { display: flex; flex-wrap: wrap; gap: .5rem; }

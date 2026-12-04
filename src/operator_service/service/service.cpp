@@ -8,6 +8,7 @@
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
+#include <sys/random.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -120,6 +121,33 @@ std::vector<Action> LoadActions(const robot_base::YamlFile &yaml, const std::str
     }
     return actions;
 }
+void LoadBoothProfile(const robot_base::YamlFile &yaml, Config *config) {
+    const auto file = yaml.Read<std::string>("operator_service.booth_profile");
+    if (!file) return;
+    const auto profile = robot_base::YamlFile::Load(yaml.ToAbsPath(*file));
+    config->booth_title = profile.Read<std::string>("title").value_or("");
+    if (config->booth_title.empty() || !profile.Contains("steps[0]"))
+        throw std::runtime_error(*file + ": title and at least one booth step required");
+    for (size_t i = 0; profile.Contains("steps[" + std::to_string(i) + "]"); ++i) {
+        const auto base = "steps[" + std::to_string(i) + "].";
+        BoothStep step{profile.Read<std::string>(base + "id").value_or(""),
+            profile.Read<std::string>(base + "label").value_or(""),
+            profile.Read<std::string>(base + "action").value_or(""),
+            profile.Read<std::string>(base + "text").value_or(""),
+            profile.Read<std::vector<std::string>>(base + "aliases").value_or(std::vector<std::string>{})};
+        if (step.id.empty() || step.id.size() > 64 ||
+            step.id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos ||
+            step.label.empty() || step.text.size() > 12000 || step.text.find_first_of("\r\n\0", 0, 3) !=
+                std::string::npos ||
+            std::any_of(config->booth_steps.begin(), config->booth_steps.end(),
+                [&](const BoothStep &s) { return s.id == step.id; }) ||
+            std::none_of(config->actions.begin(), config->actions.end(),
+                [&](const Action &a) { return a.key == step.action; }))
+            throw std::runtime_error(*file + ": invalid booth step at " + base + " (" + step.id + ", " +
+                step.action + ")");
+        config->booth_steps.push_back(std::move(step));
+    }
+}
 bool TokenEqual(const std::string &a, const std::string &b) {
     if (a.size() != b.size() || a.empty()) return false;
     unsigned difference = 0;
@@ -168,6 +196,17 @@ std::optional<Velocity> ReadTeleopVector(const robot_base::YamlFile &yaml, const
 }
 } // namespace
 
+std::string Secret() {
+    unsigned char bytes[24];
+    if (getrandom(bytes, sizeof(bytes), 0) != sizeof(bytes)) throw std::runtime_error("random token unavailable");
+    std::string result;
+    for (auto b : bytes) {
+        result += "0123456789abcdef"[b >> 4];
+        result += "0123456789abcdef"[b & 15];
+    }
+    return result;
+}
+
 std::string DefaultConnectionFile(const std::string &robot) {
     return StateRoot() + "/humanoid-operator/" + robot + "/connection.json";
 }
@@ -212,7 +251,14 @@ Config LoadConfig(const std::string &path) {
     if (c.voice_chat_port < 0 || c.voice_chat_port > 65535) throw std::runtime_error("invalid voice chat port");
     c.connection_file =
         yaml.Read<std::string>("operator_service.connection_file").value_or(DefaultConnectionFile(c.robot));
-    const auto pairing_dir = StateRoot() + "/humanoid-operator/" + c.robot;
+    c.full_audio = yaml.Read<bool>("operator_service.full_audio").value_or(false);
+    auto pairing_dir = StateRoot() + "/humanoid-operator/" + c.robot;
+    if (const auto profile = yaml.Read<std::string>("operator_service.pairing_profile")) {
+        if (profile->empty() || profile->size() > 64 ||
+            profile->find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
+            throw std::runtime_error("invalid operator pairing profile");
+        pairing_dir += "/" + *profile;
+    }
     c.credential_file =
         yaml.Read<std::string>("operator_service.credential_file").value_or(pairing_dir + "/credential");
     c.qr_file = yaml.Read<std::string>("operator_service.qr_file").value_or(pairing_dir + "/access.svg");
@@ -263,6 +309,7 @@ Config LoadConfig(const std::string &path) {
         const auto catalog = yaml.Read<std::string>("behavior_manager.trajectory.catalog")
             .value_or("behavior_manager.trajectory");
         c.actions = LoadActions(file ? robot_base::YamlFile::Load(yaml.ToAbsPath(*file)) : yaml, catalog);
+        LoadBoothProfile(yaml, &c);
         c.action_environments[""] = runtime_config::LoadTrajectoryActionEnvironments(yaml);
         return c;
     }
@@ -488,7 +535,24 @@ void Service::CancelPendingPlannerStart() {
     else command_.planner.ClearOperation();
 }
 
+bool Service::TakeAudioTicket(const std::string &ticket, const std::string &kind) {
+    if (!owner_ || !Online() || fault_.active || fault_.latched || Now() >= lease_until_ || Now() >= audio_until_ ||
+        kind != audio_kind_ || !TokenEqual(ticket, audio_ticket_)) return false;
+    audio_ticket_.clear();
+    return true;
+}
+
+std::optional<std::string> Service::TakeBoothNarration(const std::string &ticket) {
+    if (!TokenEqual(ticket, booth_ticket_) || booth_sequence_ != result_.sequence || result_.phase != "completed" ||
+        !owner_ || Now() >= lease_until_ || Now() >= booth_until_ || !Online() || fault_.active || fault_.latched ||
+        status_.mode != robot_base::ControlMode::TRAJECTORY) return std::nullopt;
+    booth_ticket_.clear();
+    return booth_text_;
+}
 void Service::ClearInput(const std::string &reason, bool immediate) {
+    booth_ticket_.clear();
+    booth_text_.clear();
+    audio_ticket_.clear();
     if (owner_) runtime_logging::Log(runtime_logging::Level::kInfo, "operator control released: " + reason);
     CancelPendingPlannerStart();
     if (result_.phase == "accepted") Finish("cancelled", reason);
@@ -773,6 +837,11 @@ Json Service::Catalog() const {
     for (const auto &a : config_.actions) {
         if (ActionEnabled("", a.key)) actions.push_back({{"key", a.key}, {"display_name", a.display_name}});
     }
+    Json steps = Json::array();
+    for (const auto &step : config_.booth_steps) {
+        if (ActionEnabled("", step.action))
+            steps.push_back({{"id", step.id}, {"label", step.label}, {"action", step.action}, {"aliases", step.aliases}});
+    }
     Json teleop = {{"deadzone", config_.teleop.deadzone},
         {"acceleration", Encode(config_.teleop.acceleration)},
         {"deceleration", Encode(config_.teleop.deceleration)}};
@@ -780,7 +849,8 @@ Json Service::Catalog() const {
     if (config_.teleop.fast_limits) teleop["fast_limits"] = Encode(*config_.teleop.fast_limits);
     return {{"robot", config_.robot}, {"policies", policies}, {"lease_ms", config_.lease_ms},
         {"velocity_step", Encode(config_.velocity_step)}, {"trajectory_enabled", config_.trajectory_enabled},
-        {"actions", actions}, {"teleop", teleop}, {"voice_chat_port", config_.voice_chat_port},
+        {"full_audio", config_.full_audio && !config_.trajectory_enabled},
+        {"booth", {{"title", config_.booth_title}, {"steps", steps}}}, {"actions", actions}, {"teleop", teleop}, {"voice_chat_port", config_.voice_chat_port},
         {"admin_required", !config_.admin_password_hash.empty()},
         {"preview_policy", config_.preview_policy},
         {"environment", robot_base::RuntimeEnvironmentName(status_.environment)}};
@@ -917,6 +987,25 @@ Json Service::Handle(uint64_t session, const Json &request) {
         if (!Online() && !(op == "state" && target == "POWER_OFF"))
             return fail("not_ready", "control feedback is unavailable");
         if (owner_ != session && !safety_request) return fail("not_owner", "acquire control first");
+        if (op == "booth_voice_ticket") {
+            if (!config_.trajectory_enabled || status_.mode != robot_base::ControlMode::TRAJECTORY ||
+                fault_.active || fault_.latched ||
+                booth_text_.empty() || Now() >= lease_until_ || result_.phase != "completed" ||
+                args.at("sequence") != result_.sequence || booth_sequence_ != result_.sequence)
+                return fail("not_ready", "booth narration no longer available");
+            booth_ticket_ = Secret();
+            booth_until_ = Now() + 5;
+            return ReplyTo(id, true, "ok", "narration authorized", {{"ticket", booth_ticket_}});
+        }
+        if (op == "audio_ticket") {
+            const auto kind = args.value("kind", "");
+            if (!config_.full_audio || config_.trajectory_enabled || fault_.active || fault_.latched ||
+                (kind != "device" && kind != "tts")) return fail("unavailable", "audio unavailable");
+            audio_ticket_ = Secret();
+            audio_kind_ = kind;
+            audio_until_ = Now() + 5;
+            return ReplyTo(id, true, "ok", "audio request authorized", {{"ticket", audio_ticket_}});
+        }
         if (safety_request) {
             const bool was_owner = owner_ == session;
             ClearInput("safety state requested", true);
@@ -966,6 +1055,7 @@ Json Service::Handle(uint64_t session, const Json &request) {
                 {{"target_velocity", Encode(target_velocity_)},
                     {"velocity", Encode(Velocity{command_.vx, command_.vy, command_.wz})}});
         }
+        std::string booth_ticket, booth_text;
         if (result_.phase == "accepted") return fail("busy", "waiting for control to confirm previous request");
         if (fault_.latched && !safety_request && op != "ack") return fail("fault", "fault is latched");
         using M = robot_base::ControlMode;
@@ -1022,6 +1112,16 @@ Json Service::Handle(uint64_t session, const Json &request) {
                     std::none_of(actions->begin(), actions->end(),
                         [&](const Action &a) { return a.key == action; })))
                 return fail("not_ready", "action is unavailable or another action is busy");
+            if (op == "interaction" && args.contains("booth_step")) {
+                const auto step = std::find_if(config_.booth_steps.begin(), config_.booth_steps.end(),
+                    [&](const BoothStep &s) { return s.id == args.at("booth_step") && s.action == action; });
+                if (!config_.trajectory_enabled || !it->second.admin || step == config_.booth_steps.end())
+                    return fail("bad_request", "unknown booth step or action");
+                if (!step->text.empty()) {
+                    booth_ticket = Secret();
+                    booth_text = step->text;
+                }
+            }
             command_.interaction.sequence = std::max(command_.interaction.sequence, status_.interaction.sequence) + 1;
             command_.interaction.operation = op == "interaction"
                 ? robot_base::InteractionRequest::Operation::START
@@ -1084,7 +1184,13 @@ Json Service::Handle(uint64_t session, const Json &request) {
         runtime_logging::Log(runtime_logging::Level::kInfo,
             "operator request #" + std::to_string(result_.sequence) + " " + op + " session=" + std::to_string(session) +
                 (pending_target_.empty() ? "" : " target=" + pending_target_));
-        return ReplyTo(id, true, "accepted", "waiting for control result", {{"request", Encode(result_)}});
+        Json data = {{"request", Encode(result_)}};
+        booth_ticket_ = std::move(booth_ticket);
+        booth_text_ = std::move(booth_text);
+        booth_sequence_ = result_.sequence;
+        booth_until_ = request_until_;
+        if (!booth_ticket_.empty()) data["booth_ticket"] = booth_ticket_;
+        return ReplyTo(id, true, "accepted", "waiting for control result", data);
     } catch (const Json::exception &) {
         return fail("bad_request", "invalid message fields");
     }
