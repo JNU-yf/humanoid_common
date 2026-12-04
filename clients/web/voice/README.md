@@ -51,6 +51,8 @@ python3 example/operator_service/test_voice_web.py
 
 `--console-only --console 127.0.0.1:PORT` 仅转发网页和 WSS，无需 ptt_chat；不带附加选项时不录音、不出声。指定 `--pairing-digest FILE` 后，HTTPS 同源 POST 的固定扫码别名只能换取当前 HMI 的公开令牌。设备私钥、二维码和签票端点不会通过代理发布。
 
+固定码配对按直连客户端 IP 计数：从第一次输错起 60 秒内累计 10 次失败，此后返回 HTTP 429，窗口结束后可以重新扫码。正常扫码不计数；如果多台手机共用同一个出口 IP，它们共享额度。
+
 - `--booth-asr /path/to/asr_file_demo`：与语音引擎共用话筒占用，单次录音只做本地转写。网页按完整、不歧义的别名复用同一手动步骤入口；失权后的转写结果作废。
 - `--booth-narration`：需要支持 speak 的 ptt_chat。通用 relay 从 HMI 一次性兑换已确认的配置文案，不接受浏览器传入的替代文案。
 - `--forum-program FILE`：额外依赖 websocket-client、pw-play。只读观察者按当前公开请求和动作开始播放经摘要校验的音轨。网页使用动作结束和播放器正常退出两项结果决定是否继续。

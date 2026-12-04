@@ -553,7 +553,7 @@ def make_handler(robot, operator_token, console, booth_narration=False, booth_as
                 if len(lengths) != 1 or not lengths[0].isdigit() or len(lengths[0]) > 3 or int(lengths[0]) > 128:
                     self._reply(400, {"ok": False})
                     return
-                self._reply(*options.pair(self.rfile.read(int(lengths[0]))))
+                self._reply(*options.pair(self.rfile.read(int(lengths[0])), self.client_address[0]))
                 return
             client = query.get("client", "")
             if route not in ("api/press", "api/release", "api/audio", "api/full-audio",

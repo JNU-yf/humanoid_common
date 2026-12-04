@@ -11,6 +11,7 @@
 ptt_chat 起不来或中途退出（比如没网）：控制台照常转发，语音显示不可用，隔一会儿重启；重启后对话编号接着排。
 """
 
+import hashlib
 import io
 import json
 import os
@@ -27,7 +28,9 @@ import time
 import urllib.error
 import urllib.request
 import wave
+from http.client import HTTPSConnection
 from pathlib import Path
+from unittest.mock import patch
 
 SERVER = Path(__file__).resolve().parents[2] / "clients" / "web" / "voice" / "ptt_server.py"
 
@@ -186,6 +189,61 @@ def request(url, method="GET", body=None, headers=None):
         return e.code, dict(e.headers), e.read()
 
 
+def pairing_window_checks(work, console_port):
+    # Exercise the actual TLS handler; advance only its cooldown clock.
+    sys.path.insert(0, str(SERVER.parent))
+    try:
+        import console_options
+        import ptt_server
+    finally:
+        sys.path.pop(0)
+
+    address = ("127.0.0.1", console_port)
+    alias = b"a" * 32
+    digest, connection = work / "digest", work / "public.json"
+    digest.write_text(hashlib.sha256(alias).hexdigest())
+    connection.write_text(json.dumps(dict(v=1, endpoint=f"ws://127.0.0.1:{console_port}",
+                                          token="private", public_token="public-token-for-test")))
+    for path in (digest, connection):
+        path.chmod(0o600)
+    options = console_options.Options(address, connection, digest)
+    handler = ptt_server.make_handler(None, None, address, options=options)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(work / "cert.pem", work / "key.pem")
+    client_tls = ssl.create_default_context(cafile=str(work / "cert.pem"))
+    with ptt_server.make_server("127.0.0.1:0", handler) as server:
+        server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        port = server.server_port
+
+        def exchange(body, peer="127.0.0.1"):
+            client = HTTPSConnection("localhost", port, context=client_tls, source_address=(peer, 0), timeout=3)
+            try:
+                client.request("POST", "/voice/api/pair", body, {"Origin": f"https://localhost:{port}"})
+                with client.getresponse() as response:
+                    return response.status
+            finally:
+                client.close()
+
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(console_options, "monotonic", return_value=100) as clock:
+                for _ in range(12):
+                    check(exchange(alias) == 200, "正常扫码不消耗失败额度")
+                for _ in range(10):
+                    check(exchange(b"b" * 32) == 401, "无效配对码应返回 401")
+                status = exchange(alias)
+                check(status == 429, f"同一来源失败达到上限后应返回 429，实际 {status}")
+                check(exchange(alias, "127.0.0.2") == 200, "其他来源仍能配对")
+                clock.return_value = 159
+                check(exchange(alias) == 429, "冷却期未结束")
+                clock.return_value = 160
+                check(exchange(alias) == 200, "冷却期结束后可再次扫码")
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def main():
     console_only_checks()
     work = Path(tempfile.mkdtemp(prefix="ptt-web-test."))
@@ -212,7 +270,8 @@ def main():
     # 同一个假控制台再起一个 TLS 实例（机器人上就是这样跑的），只测转发
     tls_port = free_port()
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
-                    "-keyout", str(work / "key.pem"), "-out", str(work / "cert.pem")], check=True, capture_output=True)
+                    "-addext", "subjectAltName=DNS:localhost", "-keyout", str(work / "key.pem"),
+                    "-out", str(work / "cert.pem")], check=True, capture_output=True)
     (work / "tls").mkdir()
     tls_server = subprocess.Popen(
         [sys.executable, str(SERVER), "--listen", f"127.0.0.1:{tls_port}", "--operator-connection", str(connection),
@@ -309,6 +368,8 @@ def main():
             pass
         with urllib.request.urlopen(f"https://127.0.0.1:{tls_port}/", context=insecure, timeout=10) as r:
             check(r.status == 200, "明文乱连之后 TLS 照常")
+
+        pairing_window_checks(work, console_port)
 
         # 语音面板文件
         for path, kind in (("panel.js", "javascript"), ("panel.css", "text/css")):
