@@ -23,7 +23,9 @@
  */
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cmath>
 #include <iostream>
@@ -33,8 +35,12 @@
 #include <thread>
 
 #include <fcntl.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -44,6 +50,58 @@
 #include "transport_packet.h"
 
 namespace {
+
+// Model protected_regular's EACCES for a nonexclusive create in the attaching
+// child only. No root, second user, or change to the host sysctl is needed.
+bool RejectNonexclusiveCreate() {
+    sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat, 0, 4),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[2])),
+        BPF_STMT(BPF_ALU | BPF_AND | BPF_K, O_CREAT | O_EXCL),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, O_CREAT, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    sock_fprog program{static_cast<unsigned short>(std::size(filter)), filter};
+    return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
+        prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
+}
+
+bool TestProtectedShmAttach() {
+    transport_shm::ShmConfig config;
+    config.channel_name = "/hmrs_attach_test_" + std::to_string(getpid());
+    config.role = transport_shm::Role::READER;
+    transport_shm::Shm reader;
+    if (!reader.Init(config)) return false;
+
+    constexpr uint64_t sample = 12345;
+    const pid_t child = fork();
+    if (child == 0) {
+        if (!RejectNonexclusiveCreate()) {
+            std::cerr << "[test] failed to enable protected-open fixture\n";
+            _exit(2);
+        }
+        config.role = transport_shm::Role::WRITER;
+        transport_shm::Shm writer;
+        _exit(writer.Init(config) && writer.Write(&sample, sizeof(sample)) ? 0 : 1);
+    }
+    int status = 0;
+    pid_t waited = -1;
+    if (child > 0) {
+        do {
+            waited = waitpid(child, &status, 0);
+        } while (waited < 0 && errno == EINTR);
+    }
+    uint64_t received = 0;
+    std::size_t size = 0;
+    const bool ok = waited > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+        reader.Read(&received, sizeof(received), size) && size == sizeof(sample) && received == sample;
+    shm_unlink(config.channel_name.c_str());
+    std::cout << "[test] SHM writer attach to protected reader-created channel: "
+        << (ok ? "PASS" : "FAIL") << "\n";
+    return ok;
+}
 
 bool TestStaleShmDataDiscard() {
     const std::string channel =
@@ -404,6 +462,7 @@ int main(int argc, char *argv[]) {
     bool all_ok = true;
 
     all_ok = TestPacketValidation() && all_ok;
+    all_ok = TestProtectedShmAttach() && all_ok;
     all_ok = TestStaleShmDataDiscard() && all_ok;
 
     // ==================== 创建 Driver 端 ====================
