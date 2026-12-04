@@ -66,13 +66,21 @@ bool Shm::Impl::Init(const ShmConfig& cfg) {
     // 计算共享内存大小
     shm_size_ = sizeof(ShmChannelHeader) + cfg.capacity * cfg.slot_size;
 
-    // 打开或创建共享内存
-    int flags = O_RDWR;
-    if (cfg.create_if_not_exist) {
-        flags |= O_CREAT;
+    // 已有对象不能带非独占 O_CREAT：在启用 fs.protected_regular 的
+    // /dev/shm 下，即使 root 对同组对象有读写权限，也会被拒绝。
+    if (!cfg.create_if_not_exist) {
+        shm_fd_ = shm_open(cfg.channel_name.c_str(), O_RDWR, 0);
+    } else {
+        // 独占创建，已存在则只打开；处理对端恰好删除对象的竞争，避免无限重试。
+        constexpr int kMaxOpenAttempts = 8;
+        for (int attempt = 0; attempt < kMaxOpenAttempts; ++attempt) {
+            shm_fd_ = shm_open(cfg.channel_name.c_str(),
+                O_RDWR | O_CREAT | O_EXCL, 0660);
+            if (shm_fd_ >= 0 || errno != EEXIST) break;
+            shm_fd_ = shm_open(cfg.channel_name.c_str(), O_RDWR, 0);
+            if (shm_fd_ >= 0 || errno != ENOENT) break;
+        }
     }
-
-    shm_fd_ = shm_open(cfg.channel_name.c_str(), flags, 0660);
     if (shm_fd_ < 0) {
         std::cerr << "[shm] shm_open 失败: " << cfg.channel_name
             << ": " << std::strerror(errno) << "\n";
