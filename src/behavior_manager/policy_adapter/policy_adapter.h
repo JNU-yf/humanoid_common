@@ -316,6 +316,13 @@ public:
      */
     virtual const std::vector<double> *AuxiliaryTargets() const { return nullptr; }
 
+    /**
+     * @brief 与本步动作一起下发的前馈力矩 (N·m)，SDK 关节顺序，长度为关节数
+     *
+     * 在推理线程、OnAction 之后调用。返回空表示没有前馈，此时按零力矩下发。
+     */
+    virtual std::vector<double> FeedforwardTorque() const { return {}; }
+
     /** @brief 开始手动参考时间轴；重复请求不会重新计时。 */
     virtual bool StartPlayback(double) { return false; }
 

@@ -229,6 +229,18 @@ struct RobotData {
     std::vector<double> aux_joint_pos;      // 附属关节位置 (rad)
     std::vector<double> aux_joint_vel;      // 附属关节速度 (rad/s)
 
+    // ==================== 外部关节接管 ====================
+    // 执行端临时接管部分关节时按位置位，0 表示没有接管；策略据此得知目标不再由自己下发。
+    uint64_t external_joint_mask = 0;
+    // 实际下发给执行器的关节目标 (rad)，不是关节测量值；掩码非零时大小 = num_dof，否则为空。
+    std::vector<double> applied_target_pos;
+
+    // ==================== ZERO 落地准备 ====================
+    // 后端要求 ZERO 先完成落地才能进入 RL 时置 required，完成后置 ready。默认都为假，
+    // 此时 ZERO 只检查关节是否到位。不进入策略观测。
+    bool zero_grounding_required = false;
+    bool zero_grounding_ready = false;
+
     // ==================== 时间戳 ====================
     double time = 0.0;  // 时间戳 (s)
 
@@ -554,6 +566,9 @@ struct ControlCmd {
     /// 附属关节目标位置 (rad)，顺序同 robot_base.auxiliary_joints.names；为空表示本条命令不带
     /// 附属关节目标，执行端保持上一次目标。
     std::vector<double> aux_target_pos;
+    /// ZERO 的关节已收敛，供需要落地准备的后端使用；不代表允许进入 RL。
+    bool zero_pose_ready = false;
+    double zero_pose_time_s = 0.0;   ///< 判定收敛所用的传感器时间 (s)，未收敛时为 0
 };
 
 // ==================== 线程管理 ====================

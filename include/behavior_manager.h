@@ -51,6 +51,8 @@ struct ControlOutput {
     /// 附属关节目标位置 (rad)；为空表示当前状态不给附属关节下发目标
     std::vector<double> aux_target_pos;
     bool enable = false;             ///< 使能标志
+    bool zero_pose_ready = false;    ///< ZERO 的关节已收敛，仅在后端要求落地准备时置位
+    double zero_pose_time_s = 0.0;   ///< 判定收敛所用的传感器时间 (s)
 };
 
 // ==================== 对外接口 ====================

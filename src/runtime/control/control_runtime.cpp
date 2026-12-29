@@ -694,6 +694,9 @@ int main(int argc, char *argv[]) {
             ctrl.aux_target_pos = out.aux_target_pos;
             // 透传 FSM 状态作为通用控制模式，由 driver backend 自主解释。
             ctrl.mode = ToControlMode(bm.CurrentState());
+            ctrl.zero_pose_ready =
+                ctrl.mode == robot_base::ControlMode::ZERO && out.zero_pose_ready;
+            ctrl.zero_pose_time_s = ctrl.zero_pose_ready ? out.zero_pose_time_s : 0.0;
             if (!transport->SendControlV2(ctrl)) {
                 runtime_logging::Log(runtime_logging::Level::kError,
                     "control command validation or transport send failed", false);

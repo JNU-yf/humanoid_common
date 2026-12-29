@@ -119,6 +119,7 @@ public:
         cached_sim_limits_.reset();
         applied_sim_limits_.reset();
         cached_action_.clear();
+        cached_feedforward_.clear();
         cached_aux_target_.clear();
         infer_aux_target_.clear();
         cached_kp_ = config_.kp;
@@ -168,7 +169,10 @@ public:
             infer_joint_vel_.resize(ndof);
             target_buffer_.resize(ndof);
             applied_target_buffer_.resize(ndof);
+            sample_applied_target_pos_.reserve(ndof);
+            cached_feedforward_.reserve(ndof);
             infer_snapshot_ = robot_base::RobotData::Create(static_cast<int>(ndof));
+            infer_snapshot_.applied_target_pos.reserve(ndof);
             // Auxiliary joints cross both threads by value; sized once.
             for (auto *values : {&sample_aux_joint_pos_, &sample_aux_joint_vel_,
                     &infer_snapshot_.aux_joint_pos, &infer_snapshot_.aux_joint_vel,
@@ -301,6 +305,8 @@ public:
                     sample_joint_vel_ = sensor_->joint_vel;
                     sample_aux_joint_pos_ = sensor_->aux_joint_pos;
                     sample_aux_joint_vel_ = sensor_->aux_joint_vel;
+                    sample_external_joint_mask_ = sensor_->external_joint_mask;
+                    sample_applied_target_pos_ = sensor_->applied_target_pos;
                     sample_base_pos_ = sensor_->base_pos;
                     sample_base_quat_ = sensor_->base_quat;
                     sample_base_vel_ = {
@@ -395,6 +401,11 @@ public:
                 applied_action_sequence_ = action_sequence_;
                 int ndof = static_cast<int>(output_->target_pos.size());
                 output_->target_vel.assign(ndof, 0.0);
+                if (cached_feedforward_.empty()) {
+                    output_->target_torque.assign(ndof, 0.0);
+                } else {
+                    output_->target_torque = cached_feedforward_;
+                }
                 output_->enable = true;
                 if (has_new_action) {
                     applied_release_sequence = cached_release_sequence_;
@@ -652,6 +663,8 @@ private:
             joint_vel = sample_joint_vel_;
             infer_snapshot_.aux_joint_pos = sample_aux_joint_pos_;
             infer_snapshot_.aux_joint_vel = sample_aux_joint_vel_;
+            infer_snapshot_.external_joint_mask = sample_external_joint_mask_;
+            infer_snapshot_.applied_target_pos = sample_applied_target_pos_;
             base_pos = sample_base_pos_;
             base_quat = sample_base_quat_;
             base_vel = sample_base_vel_;
@@ -681,6 +694,7 @@ private:
         const bool switching = switch_requested_.load(std::memory_order_acquire);
         bool adapter_ready = !policy_adapter_;
         bool finished = false;
+        std::vector<double> feedforward;
         try {
             auto &executor = policy_adapter_
                 ? policy_adapter_->SelectExecutor({cmd_vx, cmd_vy, cmd_wz}, policy_) : policy_;
@@ -750,7 +764,10 @@ private:
             const bool already_late = config_.discard_late_inference &&
                 std::chrono::duration<double>(stage_finish - release_time).count() >
                     config_.inference_deadline_s;
-            if (policy_adapter_ && !already_late) policy_adapter_->OnAction(action);
+            if (policy_adapter_ && !already_late) {
+                policy_adapter_->OnAction(action);
+                feedforward = policy_adapter_->FeedforwardTorque();
+            }
             if (policy_adapter_) {
                 adapter_ready = policy_adapter_->ReadyForPolicySwitch();
                 finished = policy_adapter_->PlaybackFinished();
@@ -807,6 +824,15 @@ private:
             return false;
         }
 
+        if ((!feedforward.empty() &&
+                feedforward.size() != config_.policy.rl_default_pos.size()) ||
+            !std::all_of(feedforward.begin(), feedforward.end(),
+                [](double value) { return std::isfinite(value); })) {
+            ReportFault(robot_base::FaultCode::INVALID_DATA,
+                "policy adapter returned an invalid feedforward torque");
+            return false;
+        }
+
         if (!policy_adapter_ && HasMotionPhase()) {
             finished = config_.policy.motion_length > 0.0 &&
                 infer_elapsed_ >= config_.policy.motion_length;
@@ -830,6 +856,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_action_);
             cached_action_ = action;
+            cached_feedforward_ = feedforward;
             cached_sim_limits_ = policy_adapter_ && environment == robot_base::RuntimeEnvironment::SIMULATION
                 ? policy_adapter_->SimulationActionLimits() : std::nullopt;
             cached_kp_ = joint_kp;
@@ -891,6 +918,8 @@ private:
     std::vector<double> sample_joint_pos_;
     std::vector<double> sample_aux_joint_pos_, sample_aux_joint_vel_;
     std::vector<double> sample_joint_vel_;
+    std::uint64_t sample_external_joint_mask_ = 0;
+    std::vector<double> sample_applied_target_pos_;
     std::array<double, 3> sample_base_pos_ = {};
     std::array<double, 4> sample_base_quat_ = {};
     std::array<double, 3> sample_base_vel_ = {};
@@ -909,6 +938,7 @@ private:
     // 动作缓存（推理线程写，主线程读）
     std::mutex mutex_action_;
     std::vector<double> cached_action_;
+    std::vector<double> cached_feedforward_;  // Same inference result as cached_action_; may be empty.
     std::optional<std::array<double, 2>> cached_sim_limits_;  // guarded by mutex_action_
     std::optional<std::array<double, 2>> applied_sim_limits_;  // control thread only
     std::vector<double> cached_aux_target_;  // Auxiliary targets of the cached action; may be empty.

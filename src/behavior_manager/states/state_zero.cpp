@@ -43,10 +43,14 @@ public:
         max_velocity_ = std::numeric_limits<double>::infinity();
         max_velocity_index_ = 0;
         finished_ = false;
+        repeated_duration_ = 0;
+        previous_converged_ = false;
+        last_sensor_time_ = sensor_ ? sensor_->time : -1.0;
         feedback_valid_ = false;
         blocked_request_active_ = false;
 
         // 恢复 kp/kd（从 POWER_OFF 清零状态恢复）
+        PublishPoseReady(false);
         if (output_) {
             output_->actuation_mode = robot_base::ActuationMode::HYBRID;
             output_->target_torque.assign(default_pos_.size(), 0.0);
@@ -65,6 +69,7 @@ public:
 
     void Run(float control_dt, float rl_dt) override {
         (void)rl_dt;
+        PublishPoseReady(false);
         if (!output_ || init_pos_.empty() || default_pos_.empty())
             return;
 
@@ -86,6 +91,8 @@ public:
                 output_->target_pos[i] = p0 + alpha * (p1 - p0);
                 output_->target_vel[i] = alpha_dot * (p1 - p0);
             }
+            // 到位判定只用运动结束后收到的新反馈。
+            if (GroundingRequired()) last_sensor_time_ = sensor_->time;
         } else {
             // 不按插值时间放行；等待关节反馈满足收敛条件。
             for (int i = 0; i < ndof; i++) {
@@ -99,12 +106,17 @@ public:
     }
 
     StateName CheckTransition() override {
+        const bool grounding = GroundingRequired();
+        const bool qualified = grounding ? QualifiedByCurrentFrame() : finished_;
+        // FSM 先检查转换再调用 Run。要求落地准备时只凭新一帧反馈放行，重复帧时请求留到下一新帧。
+        const bool repeated = grounding && qualified && sensor_->time == last_sensor_time_;
+        const bool ready = qualified && !repeated;
         // key=3 且已到位，进入配置的控制状态。
-        if (command_ && command_->key == 3 && finished_) {
+        if (command_ && command_->key == 3 && ready) {
             command_->key = 0;
             return transition_config_.next_state;
         }
-        if (command_ && command_->key == 3 && !finished_) {
+        if (command_ && command_->key == 3 && !qualified) {
             ReportBlockedTransition();
             blocked_request_active_ = true;
         } else {
@@ -123,13 +135,54 @@ public:
         return StateName::ZERO;
     }
 
-    bool ReadyForRl() const override { return finished_; }
+    bool ReadyForRl() const override {
+        if (!GroundingRequired()) return finished_;
+        // 重复帧不撤销就绪：状态按自己的周期上报，可能总落在重复帧上。放行仍由 CheckTransition 等待新一帧。
+        return QualifiedByCurrentFrame();
+    }
 
     void OnExit() override {
+        PublishPoseReady(false);
+        finished_ = false;
         std::cout << "[StateZero] 退出回零位状态 (用时: " << timer_ << "s)" << std::endl;
     }
 
 private:
+    /// 要求落地准备时，相邻两帧反馈允许的最大间隔 (s)，超过则重新计时。
+    static constexpr double kMaxSensorGapS = 0.1;
+
+    bool GroundingRequired() const { return sensor_ && sensor_->zero_grounding_required; }
+
+    /// 要求落地准备时，已判定的到位是否仍被当前这帧反馈支持。
+    bool QualifiedByCurrentFrame() const {
+        return finished_ && sensor_->zero_grounding_ready &&
+            std::isfinite(sensor_->time) && sensor_->time >= last_sensor_time_ &&
+            sensor_->time - last_sensor_time_ <= kMaxSensorGapS && CurrentPoseConverged();
+    }
+
+    void PublishPoseReady(bool ready) {
+        if (!output_) return;
+        output_->zero_pose_ready = ready;
+        output_->zero_pose_time_s = ready ? last_sensor_time_ : 0.0;
+    }
+
+    bool CurrentPoseConverged() const {
+        if (!sensor_ || sensor_->joint_pos.size() != default_pos_.size() ||
+            sensor_->joint_vel.size() != default_pos_.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < default_pos_.size(); ++i) {
+            const double position_error = std::abs(default_pos_[i] - sensor_->joint_pos[i]);
+            const double velocity = std::abs(sensor_->joint_vel[i]);
+            if (!std::isfinite(position_error) || !std::isfinite(velocity) ||
+                position_error > transition_config_.position_tolerance ||
+                velocity > transition_config_.velocity_tolerance) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool MeasurePose() {
         feedback_valid_ = false;
         if (!sensor_ || sensor_->joint_pos.size() != default_pos_.size() ||
@@ -164,20 +217,51 @@ private:
     }
 
     void UpdateReadiness(double control_dt) {
-        if (finished_) return;
+        const bool grounding = GroundingRequired();
+        if (finished_ && !grounding) return;
 
-        const bool converged = MeasurePose() &&
+        bool converged = MeasurePose() &&
             std::isfinite(control_dt) && control_dt > 0.0 &&
             max_position_error_ <= transition_config_.position_tolerance &&
             max_velocity_ <= transition_config_.velocity_tolerance;
-        settled_duration_ = converged ? settled_duration_ + control_dt : 0.0;
-        if (settled_duration_ + 1.0e-12 < transition_config_.settle_duration) {
-            return;
+        if (grounding) {
+            const double sensor_dt = sensor_->time - last_sensor_time_;
+            repeated_duration_ = sensor_dt == 0.0 ? repeated_duration_ + control_dt : 0.0;
+            if (converged && sensor_dt == 0.0) {
+                // 反馈不必每拍都有新帧。重复帧不累计时间，也不更新判定时间；
+                // 已判定的收敛继续告知后端，由后端按判定时间检查是否过期。
+                // 反馈停止过久则作废，恢复后重新计时，恢复的首帧不能沿用旧判定。
+                if (repeated_duration_ > kMaxSensorGapS) {
+                    settled_duration_ = 0.0;
+                    previous_converged_ = false;
+                    finished_ = false;
+                    return;
+                }
+                PublishPoseReady(Settled());
+                finished_ = finished_ && sensor_->zero_grounding_ready;
+                return;
+            }
+            converged = converged && std::isfinite(sensor_->time) &&
+                sensor_dt > 0.0 && sensor_dt <= kMaxSensorGapS;
+            // 按反馈时间计时：累计相邻两帧都收敛的间隔，与控制周期和反馈周期之比无关。
+            control_dt = previous_converged_ ? sensor_dt : 0.0;
+            previous_converged_ = converged;
+            last_sensor_time_ = sensor_->time;
         }
+        settled_duration_ = converged ? settled_duration_ + control_dt : 0.0;
+        const bool pose_ready = converged && Settled();
+        if (grounding) PublishPoseReady(pose_ready);
 
-        finished_ = true;
-        std::cout << "[StateZero] 真实关节已稳定到位："
-            << FormatPoseStatus() << std::endl;
+        const bool was_finished = finished_;
+        finished_ = pose_ready && (!grounding || sensor_->zero_grounding_ready);
+        if (finished_ && !was_finished) {
+            std::cout << "[StateZero] 真实关节已稳定到位："
+                << FormatPoseStatus() << std::endl;
+        }
+    }
+
+    bool Settled() const {
+        return settled_duration_ + 1.0e-12 >= transition_config_.settle_duration;
     }
 
     static double RadiansToDegrees(double radians) {
@@ -228,7 +312,9 @@ private:
         const std::string pose_status = FormatPoseStatus();
         const std::string target = StateNameStr(transition_config_.next_state);
         const std::string message =
-            "ZERO -> " + target + " blocked by pose readiness: " + pose_status;
+            "ZERO -> " + target + " blocked by pose readiness: " + pose_status +
+            (GroundingRequired() && !sensor_->zero_grounding_ready ?
+                "; simulation grounding not ready" : "");
         std::cout << "[StateZero] 未通过到位校验，不能进入 " << target << "："
             << pose_status << std::endl;
         runtime_logging::Log(
@@ -247,6 +333,9 @@ private:
     double max_velocity_ = std::numeric_limits<double>::infinity();
     std::size_t max_velocity_index_ = 0;
     bool finished_ = false;
+    double last_sensor_time_ = -1.0;  // 仅用于落地准备
+    double repeated_duration_ = 0;    // 连续收到重复帧的控制时间，仅用于落地准备
+    bool previous_converged_ = false;  // 上一帧新反馈是否收敛，仅用于落地准备
     bool feedback_valid_ = false;
     bool blocked_request_active_ = false;
 };

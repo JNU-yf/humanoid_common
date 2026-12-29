@@ -375,6 +375,52 @@ bool TestPacketValidation() {
     if (!transport::ValidRobotStatePacket(state)) return false;
     state.num_aux = 0;
     state.aux_joint_pos[1] = 0.0;
+    // External takeover: the mask only covers existing joints and its targets are finite.
+    state.external_joint_mask = 0x3;
+    if (!transport::ValidRobotStatePacket(state)) return false;
+    state.external_joint_mask = 0x4;
+    if (transport::ValidRobotStatePacket(state)) return false;
+    state.external_joint_mask = 0x2;
+    state.applied_target_pos[1] = std::numeric_limits<double>::quiet_NaN();
+    if (transport::ValidRobotStatePacket(state)) return false;
+    state.external_joint_mask = 0;
+    state.applied_target_pos[1] = 0.0;
+    state.num_dof = transport::kMaxDof;
+    state.external_joint_mask = ~uint64_t{0};
+    if (!transport::ValidRobotStatePacket(state)) return false;
+    state.num_dof = 2;
+    state.external_joint_mask = 0;
+    // Grounding cannot be ready unless the backend requires it.
+    state.zero_grounding_ready = 1;
+    if (transport::ValidRobotStatePacket(state)) return false;
+    state.zero_grounding_required = 1;
+    if (!transport::ValidRobotStatePacket(state)) return false;
+    state.zero_grounding_required = 2;
+    if (transport::ValidRobotStatePacket(state)) return false;
+    state.zero_grounding_required = 0;
+    state.zero_grounding_ready = 0;
+    {
+        // A converged ZERO pose is only valid from an enabled ZERO command.
+        transport::ControlCmdPacket control{};
+        control.header.type = static_cast<uint16_t>(transport::MsgType::CONTROL_CMD);
+        control.num_dof = 2;
+        control.enable = 1;
+        control.control_mode = static_cast<int8_t>(robot_base::ControlMode::ZERO);
+        control.zero_pose_ready = 1;
+        control.zero_pose_time_s = 1.5;
+        if (!transport::ValidControlCmdPacket(control)) return false;
+        control.control_mode = static_cast<int8_t>(robot_base::ControlMode::RL);
+        if (transport::ValidControlCmdPacket(control)) return false;
+        control.control_mode = static_cast<int8_t>(robot_base::ControlMode::ZERO);
+        control.enable = 0;
+        if (transport::ValidControlCmdPacket(control)) return false;
+        control.enable = 1;
+        control.zero_pose_time_s = -1.0;
+        if (transport::ValidControlCmdPacket(control)) return false;
+        control.zero_pose_time_s = 1.5;
+        control.zero_pose_ready = 0;
+        if (transport::ValidControlCmdPacket(control)) return false;
+    }
     {
         transport::ControlCmdPacket control{};
         control.header.type = static_cast<uint16_t>(transport::MsgType::CONTROL_CMD);
@@ -544,6 +590,12 @@ int main(int argc, char *argv[]) {
     }
     state.aux_joint_pos = {0.1, -0.2, 0.3};
     state.aux_joint_vel = {1.0, 2.0, -3.0};
+    const int external_joint = std::min(state.num_dof, 64) - 1;
+    state.external_joint_mask = uint64_t{1} << external_joint;
+    state.applied_target_pos = state.joint_pos;
+    state.applied_target_pos[external_joint] += 0.125;
+    state.zero_grounding_required = true;
+    state.zero_grounding_ready = true;
     robot_base::FaultStatus state_fault;
     state_fault.active = true;
     state_fault.latched = true;
@@ -574,6 +626,9 @@ int main(int argc, char *argv[]) {
                 (recv_state.joint_error == state.joint_error) &&
                 (recv_state.aux_joint_pos == state.aux_joint_pos) &&
                 (recv_state.aux_joint_vel == state.aux_joint_vel) &&
+                recv_state.external_joint_mask == state.external_joint_mask &&
+                recv_state.applied_target_pos == state.applied_target_pos &&
+                recv_state.zero_grounding_required && recv_state.zero_grounding_ready &&
                 recv_state.environment == state.environment &&
                 recv_state_fault.source == state_fault.source &&
                 recv_state_fault.code == state_fault.code &&
@@ -612,6 +667,14 @@ int main(int argc, char *argv[]) {
     invalid_state.aux_joint_pos[0] = std::numeric_limits<double>::infinity();
     invalid_state_rejected = !driver->SendStateV2(invalid_state, state_fault) &&
         invalid_state_rejected;
+    invalid_state = state;
+    invalid_state.applied_target_pos.pop_back();
+    invalid_state_rejected = !driver->SendStateV2(invalid_state, state_fault) &&
+        invalid_state_rejected;
+    invalid_state = state;
+    invalid_state.zero_grounding_required = false;
+    invalid_state_rejected = !driver->SendStateV2(invalid_state, state_fault) &&
+        invalid_state_rejected;
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     robot_base::RobotData unexpected_state;
     robot_base::FaultStatus unexpected_state_fault;
@@ -636,15 +699,22 @@ int main(int argc, char *argv[]) {
     std::cout << "[test] 旧状态接口兼容: "
         << (legacy_state_ok ? "通过" : "失败") << "\n";
 
-    // A backend without auxiliary joints clears the receiver's previous values.
+    // A backend without auxiliary joints clears the receiver's previous values, and so does
+    // the end of an external takeover.
     state.aux_joint_pos.clear();
     state.aux_joint_vel.clear();
+    state.external_joint_mask = 0;
+    state.applied_target_pos.clear();
+    state.zero_grounding_required = false;
+    state.zero_grounding_ready = false;
     state.time = 2.5;
     const bool sent_without_auxiliary = driver->SendStateV2(state, {});
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     const bool no_auxiliary_ok = sent_without_auxiliary &&
         control->RecvStateV2(recv_state, recv_state_fault) && recv_state.time == state.time &&
-        recv_state.aux_joint_pos.empty() && recv_state.aux_joint_vel.empty();
+        recv_state.aux_joint_pos.empty() && recv_state.aux_joint_vel.empty() &&
+        recv_state.external_joint_mask == 0 && recv_state.applied_target_pos.empty() &&
+        !recv_state.zero_grounding_required && !recv_state.zero_grounding_ready;
     all_ok = no_auxiliary_ok && all_ok;
     std::cout << "[test] 无附属关节状态: " << (no_auxiliary_ok ? "通过" : "失败") << "\n";
 
@@ -702,6 +772,20 @@ int main(int argc, char *argv[]) {
     if (!driver->RecvControl(recv_cmd) || recv_cmd.mode != robot_base::ControlMode::TRAJECTORY ||
         recv_cmd.target_pos != cmd.target_pos || recv_cmd.actuation_mode != cmd.actuation_mode ||
         !recv_cmd.aux_target_pos.empty()) return 1;
+
+    // The converged ZERO pose reaches the driver and is cleared by the next command.
+    robot_base::ControlCmd zero_cmd = cmd;
+    zero_cmd.mode = robot_base::ControlMode::ZERO;
+    zero_cmd.zero_pose_ready = true;
+    zero_cmd.zero_pose_time_s = 1.25;
+    if (!control->SendControlV2(zero_cmd)) return 1;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!driver->RecvControl(recv_cmd) || !recv_cmd.zero_pose_ready ||
+        recv_cmd.zero_pose_time_s != zero_cmd.zero_pose_time_s) return 1;
+    if (!control->SendControlV2(cmd)) return 1;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!driver->RecvControl(recv_cmd) || recv_cmd.zero_pose_ready ||
+        recv_cmd.zero_pose_time_s != 0.0) return 1;
 
     robot_base::ControlCmd invalid_cmd = cmd;
     invalid_cmd.target_vel.pop_back();

@@ -38,7 +38,7 @@ namespace transport {
 // ==================== 协议常量 ====================
 
 static constexpr uint32_t kMagic = 0x484D5253;  ///< "HMRS" 魔数
-static constexpr uint16_t kVersion = 9;         ///< 协议版本（状态和控制命令携带附属关节）
+static constexpr uint16_t kVersion = 10;        ///< 协议版本（携带外部关节接管和 ZERO 落地准备）
 static constexpr int kMaxDof = 64;              ///< 最大自由度数
 static constexpr int kMaxAux = static_cast<int>(robot_base::kMaxAuxiliaryJoints);  ///< 最大附属关节数
 static constexpr std::size_t kPolicyNameLength = 64;
@@ -131,6 +131,10 @@ struct RobotStatePacket {
     int32_t num_aux = 0;      ///< 附属关节数量；后端不提供附属关节时为 0
     double aux_joint_pos[kMaxAux] = {0.0};
     double aux_joint_vel[kMaxAux] = {0.0};
+    uint64_t external_joint_mask = 0;  ///< 执行端接管的关节，按位表示；0 表示没有接管
+    double applied_target_pos[kMaxDof] = {0.0};  ///< 接管时实际下发的关节目标
+    uint8_t zero_grounding_required = 0;
+    uint8_t zero_grounding_ready = 0;
 };
 
 /**
@@ -151,6 +155,8 @@ struct ControlCmdPacket {
     double kd[kMaxDof] = {0.0};
     int32_t num_aux = 0;  ///< 附属关节目标数量；0 表示本条命令不带附属关节目标
     double aux_target_pos[kMaxAux] = {0.0};
+    uint8_t zero_pose_ready = 0;    ///< ZERO 关节已收敛，仅在 ZERO 且使能时有效
+    double zero_pose_time_s = 0.0;  ///< 判定收敛所用的传感器时间
 };
 
 /** @brief 策略切换结果的固定布局。 */
@@ -228,6 +234,7 @@ struct ControlStatusPacket {
 
 static_assert(sizeof(ControlStatusPacket) == 846, "Unexpected control status packet size");
 static_assert(kMaxDof == robot_base::RobotFeedback::kMaxJoints, "Feedback joint capacity must match");
+static_assert(kMaxDof == 64, "The external joint mask holds one bit per joint");
 
 inline std::size_t FeedbackPacketSize(int num_dof) {
     if (num_dof < 0 || num_dof > kMaxDof) return 0;
@@ -574,6 +581,17 @@ inline void DecodePolicySwitch(const PolicySwitchPacket &packet,
     status->detail = DecodeText(packet.detail);
 }
 
+/** @brief 接管掩码不得包含 num_dof 以外的关节；调用前须已确认 num_dof 在有效范围内。 */
+inline bool ValidExternalJointMask(uint64_t mask, int num_dof) {
+    return num_dof == kMaxDof || (mask >> num_dof) == 0;
+}
+
+/** @brief 只有 ZERO 且使能时才能声明关节已收敛，未声明时时间必须为 0。 */
+inline bool ValidZeroPose(bool ready, double time_s, bool enable, robot_base::ControlMode mode) {
+    if (!ready) return time_s == 0.0;
+    return std::isfinite(time_s) && time_s >= 0.0 && enable && mode == robot_base::ControlMode::ZERO;
+}
+
 inline bool CanEncodeRobotState(const robot_base::RobotData &state,
         const robot_base::FaultStatus &fault) {
     if (state.num_dof <= 0 || state.num_dof > kMaxDof ||
@@ -594,7 +612,12 @@ inline bool CanEncodeRobotState(const robot_base::RobotData &state,
         !robot_base::IsValidRuntimeEnvironment(state.environment) ||
         state.aux_joint_pos.size() > static_cast<std::size_t>(kMaxAux) ||
         state.aux_joint_vel.size() != state.aux_joint_pos.size() ||
-        !AllFinite(state.aux_joint_pos) || !AllFinite(state.aux_joint_vel)) {
+        !AllFinite(state.aux_joint_pos) || !AllFinite(state.aux_joint_vel) ||
+        !ValidExternalJointMask(state.external_joint_mask, state.num_dof) ||
+        (state.external_joint_mask != 0 &&
+            (state.applied_target_pos.size() != static_cast<std::size_t>(state.num_dof) ||
+                !AllFinite(state.applied_target_pos))) ||
+        (state.zero_grounding_ready && !state.zero_grounding_required)) {
         return false;
     }
     double quaternion_norm_squared = 0.0;
@@ -614,7 +637,9 @@ inline bool CanEncodeControl(const robot_base::ControlCmd &command) {
         !AllFinite(command.target_torque) || !AllFinite(command.kp) ||
         !AllFinite(command.kd) ||
         command.aux_target_pos.size() > static_cast<std::size_t>(kMaxAux) ||
-        !AllFinite(command.aux_target_pos)) {
+        !AllFinite(command.aux_target_pos) ||
+        !ValidZeroPose(command.zero_pose_ready, command.zero_pose_time_s,
+            command.enable, command.mode)) {
         return false;
     }
     for (std::size_t i = 0; i < num_dof; ++i) {
@@ -685,7 +710,11 @@ inline bool ValidRobotStatePacket(const RobotStatePacket &packet) {
         !ValidFaultPacket(packet.fault) || !ValidEnvironmentValue(packet.environment) ||
         packet.num_aux < 0 || packet.num_aux > kMaxAux ||
         !FinitePrefix(packet.aux_joint_pos, packet.num_aux) ||
-        !FinitePrefix(packet.aux_joint_vel, packet.num_aux)) {
+        !FinitePrefix(packet.aux_joint_vel, packet.num_aux) ||
+        !ValidExternalJointMask(packet.external_joint_mask, packet.num_dof) ||
+        !FinitePrefix(packet.applied_target_pos, packet.num_dof) ||
+        packet.zero_grounding_required > 1 || packet.zero_grounding_ready > 1 ||
+        packet.zero_grounding_ready > packet.zero_grounding_required) {
         return false;
     }
     double quaternion_norm_squared = 0.0;
@@ -706,7 +735,9 @@ inline bool ValidControlCmdPacket(const ControlCmdPacket &packet) {
         !FinitePrefix(packet.kp, packet.num_dof) ||
         !FinitePrefix(packet.kd, packet.num_dof) ||
         packet.num_aux < 0 || packet.num_aux > kMaxAux ||
-        !FinitePrefix(packet.aux_target_pos, packet.num_aux)) {
+        !FinitePrefix(packet.aux_target_pos, packet.num_aux) || packet.zero_pose_ready > 1 ||
+        !ValidZeroPose(packet.zero_pose_ready != 0, packet.zero_pose_time_s, packet.enable != 0,
+            static_cast<robot_base::ControlMode>(packet.control_mode))) {
         return false;
     }
     for (int i = 0; i < packet.num_dof; ++i) {
@@ -726,6 +757,26 @@ inline void EncodeAuxiliaryState(const robot_base::RobotData &state, RobotStateP
 inline void DecodeAuxiliaryState(const RobotStatePacket &packet, robot_base::RobotData *state) {
     state->aux_joint_pos.assign(packet.aux_joint_pos, packet.aux_joint_pos + packet.num_aux);
     state->aux_joint_vel.assign(packet.aux_joint_vel, packet.aux_joint_vel + packet.num_aux);
+}
+
+/** @brief 写入外部接管和落地准备；调用前须已通过 CanEncodeRobotState。 */
+inline void EncodeTakeoverState(const robot_base::RobotData &state, RobotStatePacket *packet) {
+    packet->external_joint_mask = state.external_joint_mask;
+    if (state.external_joint_mask != 0) {
+        std::copy(state.applied_target_pos.begin(), state.applied_target_pos.end(),
+            packet->applied_target_pos);
+    }
+    packet->zero_grounding_required = state.zero_grounding_required ? 1 : 0;
+    packet->zero_grounding_ready = state.zero_grounding_ready ? 1 : 0;
+}
+
+/** @brief 读出外部接管和落地准备；调用前须已通过 ValidRobotStatePacket。 */
+inline void DecodeTakeoverState(const RobotStatePacket &packet, robot_base::RobotData *state) {
+    state->external_joint_mask = packet.external_joint_mask;
+    state->applied_target_pos.assign(packet.applied_target_pos,
+        packet.applied_target_pos + (packet.external_joint_mask != 0 ? packet.num_dof : 0));
+    state->zero_grounding_required = packet.zero_grounding_required != 0;
+    state->zero_grounding_ready = packet.zero_grounding_ready != 0;
 }
 
 /** @brief 写入附属关节目标；调用前须已通过 CanEncodeControl。 */

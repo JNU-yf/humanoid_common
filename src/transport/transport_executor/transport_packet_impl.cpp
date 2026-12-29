@@ -49,6 +49,7 @@ bool TransportPacketImpl::SendStateV2(const robot_base::RobotData &state,
     EncodeFault(fault, &p.fault);
     p.environment = static_cast<uint8_t>(state.environment);
     EncodeAuxiliaryState(state, &p);
+    EncodeTakeoverState(state, &p);
 
     if (!ValidRobotStatePacket(p)) return false;
     if (!SendPacket(Channel::STATE, &p, sizeof(p))) return false;
@@ -90,6 +91,7 @@ bool TransportPacketImpl::RecvStateV2(robot_base::RobotData &state,
         state.joint_error[i] = p.joint_error[i];
     }
     DecodeAuxiliaryState(p, &state);
+    DecodeTakeoverState(p, &state);
 
     if (!DecodeFault(p.fault, &fault)) return false;
 
@@ -121,6 +123,8 @@ bool TransportPacketImpl::SendControlV2(const robot_base::ControlCmd &cmd) {
         p.kd[i] = cmd.kd[i];
     }
     EncodeAuxiliaryTargets(cmd, &p);
+    p.zero_pose_ready = cmd.zero_pose_ready ? 1 : 0;
+    p.zero_pose_time_s = cmd.zero_pose_time_s;
 
     if (!ValidControlCmdPacket(p)) return false;
     if (!SendPacket(Channel::CONTROL, &p, sizeof(p))) return false;
@@ -152,6 +156,8 @@ bool TransportPacketImpl::RecvControl(robot_base::ControlCmd& cmd) {
         cmd.kd[i] = p.kd[i];
     }
     DecodeAuxiliaryTargets(p, &cmd);
+    cmd.zero_pose_ready = p.zero_pose_ready != 0;
+    cmd.zero_pose_time_s = p.zero_pose_time_s;
 
     return true;
 }
