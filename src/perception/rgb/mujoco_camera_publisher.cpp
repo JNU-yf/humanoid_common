@@ -8,8 +8,6 @@
 
 #include "mujoco_camera_publisher.h"
 
-#include <EGL/egl.h>
-#include <EGL/eglext.h>
 #include <mujoco/mujoco.h>
 
 #include <algorithm>
@@ -25,64 +23,13 @@
 #include "camera_stream.h"
 #include "runtime_logger.h"
 #include "frame_stream.h"
+#include "offscreen_context.h"
 #include <zmq.h>
 
 namespace perception {
 namespace {
 
-constexpr EGLenum kSurfacelessPlatform = 0x31DD;  // EGL_PLATFORM_SURFACELESS_MESA
 constexpr std::chrono::milliseconds kIdlePoll{20};
-
-// Offscreen desktop-GL context owned by the rendering thread.
-class OffscreenContext {
-public:
-    OffscreenContext() = default;
-    OffscreenContext(const OffscreenContext &) = delete;
-    OffscreenContext &operator=(const OffscreenContext &) = delete;
-
-    void Create(int width, int height) {
-        const auto get_platform_display = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(
-            eglGetProcAddress("eglGetPlatformDisplayEXT"));
-        display_ = get_platform_display
-            ? get_platform_display(kSurfacelessPlatform, EGL_DEFAULT_DISPLAY, nullptr)
-            : eglGetDisplay(EGL_DEFAULT_DISPLAY);
-        if (display_ == EGL_NO_DISPLAY || !eglInitialize(display_, nullptr, nullptr) ||
-            !eglBindAPI(EGL_OPENGL_API)) {
-            throw std::runtime_error("EGL OpenGL initialization failed");
-        }
-        const EGLint attributes[] = {
-            EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
-            EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
-            EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-            EGL_DEPTH_SIZE, 24,
-            EGL_NONE};
-        EGLConfig config;
-        EGLint count = 0;
-        if (!eglChooseConfig(display_, attributes, &config, 1, &count) || count == 0) {
-            throw std::runtime_error("no EGL config for offscreen OpenGL rendering");
-        }
-        const EGLint surface_attributes[] = {EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE};
-        surface_ = eglCreatePbufferSurface(display_, config, surface_attributes);
-        context_ = eglCreateContext(display_, config, EGL_NO_CONTEXT, nullptr);
-        if (surface_ == EGL_NO_SURFACE || context_ == EGL_NO_CONTEXT ||
-            !eglMakeCurrent(display_, surface_, surface_, context_)) {
-            throw std::runtime_error("cannot create an offscreen OpenGL context");
-        }
-    }
-
-    ~OffscreenContext() {
-        if (display_ == EGL_NO_DISPLAY) return;
-        eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        if (context_ != EGL_NO_CONTEXT) eglDestroyContext(display_, context_);
-        if (surface_ != EGL_NO_SURFACE) eglDestroySurface(display_, surface_);
-        // The display is shared by every EGL user in the process, so it is not terminated here.
-    }
-
-private:
-    EGLDisplay display_ = EGL_NO_DISPLAY;
-    EGLSurface surface_ = EGL_NO_SURFACE;
-    EGLContext context_ = EGL_NO_CONTEXT;
-};
 
 void Validate(const SimCameraConfig &config, const std::string &path) {
     if (config.name.empty() || config.camera.empty() || config.endpoint.empty()) {

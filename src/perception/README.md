@@ -4,6 +4,7 @@
 
 - `rgb/`：相机原始 RGB8，每像素按 R、G、B 排列，第一行是图像顶行。推理端创建并保留 `CameraInput` 订阅对象，每次调用 `Read(frame, timeout_ms)` 读取最新未读帧，再按 `frame.clock` 和 `frame.time` 配对状态；已有订阅器也可直接调用 `DecodeCameraFrame`。这个原始图像接口不转换像素，适用于 VLA。
 - MuJoCo 在 `simulation.mujoco.cameras` 列表中配置彩色相机，每项指定 `name`（流名）、`camera`（场景相机）、`endpoint`，可选 `width`、`height`、`fps`、`geom_groups`（可见的 geom 分组，默认用 MuJoCo 的设置）和 `shadows`（渲染阴影，默认 `true`）。没有订阅者时不渲染，渲染用的模型副本在状态流开始前备好；实机发布端可用 `EncodeCameraFrame` 发送同格式数据。
+- `rgb/mujoco_rgbd_capture.h` 供仿真驱动在进程内取对齐的彩色与深度图，不经过网络。`Prepare` 在状态流开始前调用，只接受用 `fovy` 定义的透视相机，`Observe` 在物理线程按仿真时间提交状态，渲染在独立线程完成，`Latest` 返回最新一帧及其内参和相机位姿。深度是无噪声的光轴距离，仅用于仿真。
 
 - `depth/`：单位米的光轴深度。相机分辨率、坐标系、视场、安装位姿和线上 profile 标识由机型 YAML 的数据源配置指定。仿真发布端和策略接收端校验同一份标定。
 - MuJoCo 用 `simulation.mujoco.depth_stream` 指定主深度源，用 `additional_depth_streams` 逐项指定其他深度源的 `stream`。附加流使用各自的 `sim_endpoint`。流名不可重复，各路深度与预览的发布端点须互不相同。

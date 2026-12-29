@@ -517,7 +517,8 @@ if(BUILD_MUJOCO_BACKEND OR BUILD_WHOLE_BODY_BACKEND)
     if(HUMANOID_ENABLE_PERCEPTION AND BUILD_MUJOCO_BACKEND AND _x86)
         pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
         target_sources(driver_runtime PRIVATE src/perception/depth/mujoco_depth_publisher.cpp
-            src/perception/rgb/mujoco_camera_publisher.cpp src/perception/mujoco_scene_task.cpp)
+            src/perception/rgb/mujoco_camera_publisher.cpp src/perception/rgb/mujoco_rgbd_capture.cpp
+            src/perception/mujoco_scene_task.cpp)
         target_link_libraries(driver_runtime PRIVATE PkgConfig::EGL)
         target_compile_definitions(driver_runtime PRIVATE HAS_SIM_DEPTH)
     endif()
@@ -734,6 +735,13 @@ if(BUILD_TESTS)
             target_compile_options(test_sim_camera PRIVATE -UNDEBUG)
             add_test(NAME sim_camera COMMAND test_sim_camera)
             set_tests_properties(sim_camera PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+            add_executable(test_rgbd_capture example/runtime/test_rgbd_capture.cpp
+                src/perception/rgb/mujoco_rgbd_capture.cpp)
+            target_include_directories(test_rgbd_capture PRIVATE src/perception ${MUJOCO_INCLUDE_DIR})
+            target_link_libraries(test_rgbd_capture PRIVATE robot_base PkgConfig::EGL ${MUJOCO_LIB})
+            target_compile_options(test_rgbd_capture PRIVATE -UNDEBUG)
+            add_test(NAME rgbd_capture COMMAND test_rgbd_capture)
+            set_tests_properties(rgbd_capture PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
             add_executable(test_scene_task example/runtime/test_scene_task.cpp
                 src/perception/mujoco_scene_task.cpp)
             target_include_directories(test_scene_task PRIVATE src/perception ${MUJOCO_INCLUDE_DIR})
