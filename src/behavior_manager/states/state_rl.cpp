@@ -449,8 +449,7 @@ public:
     void SuspendForReplacement() override {
         // The inference thread uses private sensor snapshots, never output_.
         // Stop publishing new work; joining and releasing models is deferred.
-        running_.store(false, std::memory_order_release);
-        cv_sensor_.notify_one();
+        SignalInferenceStop();
         runtime_prepared_ = false;
     }
 
@@ -514,9 +513,18 @@ private:
         return false;
     }
 
-    void StopInference() noexcept {
-        running_.store(false, std::memory_order_release);
+    /// Wakes the inference thread for good. The flag changes under the mutex of the condition,
+    /// otherwise the thread may miss the notification between its check and its wait.
+    void SignalInferenceStop() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_sensor_);
+            running_.store(false, std::memory_order_release);
+        }
         cv_sensor_.notify_one();
+    }
+
+    void StopInference() noexcept {
+        SignalInferenceStop();
         if (infer_loop_.IsRunning()) {
             try {
                 policy_.RequestInferenceTermination();
