@@ -397,6 +397,18 @@ void TestEndByTheBrain() {
         "the end of the previous run must not end the next one");
     Require(Deliver(tracker, brain, brain.Chunk(Fresh(tracker, brain), 0.2F)),
         "a run after a normal end must follow the brain");
+
+    // A reason that arrives together with the next instruction belongs to the previous one.
+    const auto ending = end(Fresh(tracker, brain), true);
+    for (int attempt = 0; attempt < 5; ++attempt) {  // Without a step the planner has not reported it yet.
+        brain.Send(ending);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    tracker.Argument("follow again");
+    static_cast<void>(WaitState(tracker, brain,
+        [](const auto &state) { return state.instruction == "follow again"; }, "the next instruction"));
+    Require(planner->Finished().empty() && Deliver(tracker, brain, brain.Chunk(Fresh(tracker, brain), 0.3F)),
+        "the end of an instruction must not end the next one");
     const auto rejection = end(Fresh(tracker, brain), false);
     std::string failure;
     for (int step = 0; step < 400 && failure.empty(); ++step) {

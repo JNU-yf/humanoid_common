@@ -195,6 +195,7 @@ public:
         if (box.argument_sequence != input.argument_sequence) {
             box.argument_sequence = input.argument_sequence;
             box.argument.assign(input.argument);
+            finished_.clear();  // It belongs to the previous instruction.
             if (settings_.instruction_mode) {
                 accepted_.store(0, std::memory_order_release);
                 inference_ms_.store(0.0, std::memory_order_release);
