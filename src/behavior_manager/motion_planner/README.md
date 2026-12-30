@@ -113,7 +113,8 @@ sonic_actions:
 - `planner` 须是 `motion_planners` 中登记的名字，不能与 `file` 同时配置，也不能用作 `default_action`。
 - 只在当前策略的 `policy_adapter.planners` 列出该规划器、且动作与规划器的 `enabled_in` 都包含当前环境时
   出现在操作端目录中。
-- 启动时不带 `argument`，配置了 `presets` 的规划器使用第一项。规划器仍可从规划器列表启动，两个入口等效。
+- 启动时不带 `argument`，配置了 `presets` 的规划器使用第一项，没有 `presets` 的 `brain` 规划器须配置
+  `instruction`，否则启动失败。规划器仍可从规划器列表启动，两个入口等效。
 - 语音和 MCP 工具只提供有动作文件的动作。
 
 ### 跟踪策略的要求

@@ -751,7 +751,23 @@ pico_runtime:
 ```
 
 control 侧在 `motion_planners` 登记一个 `reference_type` 为 `smpl_window/v1` 的 `brain` 规划器，
-并写入 SONIC 策略的 `policy_adapter.planners`。要让操作员从交互动作列表启动它，再在该策略的动作目录中
+并写入 SONIC 策略的 `policy_adapter.planners`：
+
+```yaml
+motion_planners:
+  pico_teleop:
+    display_name: PICO 全身遥操
+    type: brain
+    reference_type: smpl_window/v1
+    category: realtime
+    instruction: follow                       # 必填：从操作端启动时不带指令。pico_runtime 不使用内容
+    state_endpoint: "tcp://*:5585"            # 与 pico_runtime 的同名地址对应，这里绑定
+    action_endpoint: "tcp://127.0.0.1:5586"   # 这里连接；pico_runtime 在另一台机器上时改成它的 IP
+    first_chunk_timeout: 30                   # 留给操作员站好的时间 (s)
+    hold_timeout: 0.1                         # 窗口中断多久后退出 (s)
+```
+
+要让操作员从交互动作列表启动它，再在该策略的动作目录中
 加一个[由规划器执行的动作](src/behavior_manager/motion_planner/README.md#由规划器执行的动作)。
 
 ```bash
