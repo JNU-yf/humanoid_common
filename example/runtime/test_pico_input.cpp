@@ -171,13 +171,34 @@ void DeviceTest() {
     Require(input.State(100 + pico_runtime::kStaleNs) == InputState::TRACKING &&
         input.State(101 + pico_runtime::kStaleNs) == InputState::STALE, "stale input not detected");
 
+    // FIND and CONNECT can announce the same device while frames are waiting.
+    input.Receive("A", packet, 110);
+    input.SetDevice("A", true);
+    input.SetDevice("unknown", false);
+    input.Receive("A", packet, 120);
+    const auto repeated = input.Take(120);
+    Require(repeated.size() == 2 && repeated.front().generation == first.front().generation &&
+        repeated.back().generation == first.front().generation, "duplicate notification reset tracking");
+
+    // All three packets arrive between consecutive reads by the planner.
+    json lost = TrackingPacket();
+    lost["appState"]["focus"] = false;
+    input.Receive("A", packet, 130);
+    input.Receive("A", lost.dump(), 140);
+    input.Receive("A", packet, 150);
+    Require(!input.CanPublish(150), "recovery exposed a window from before the interruption");
+    const auto resumed = input.Take(150);
+    Require(resumed.size() == 1 && resumed.front().received_ns == 150 &&
+        resumed.front().generation != first.front().generation && input.CanPublish(150),
+        "tracking across a focus loss was not isolated");
+
     input.SetDevice("B", true);
     input.Receive("A", packet, 200);
     Require(input.State(200) == InputState::SEVERAL_DEVICES && input.Take(200).empty(), "picked one of two devices");
     input.SetDevice("B", false);
     input.Receive("A", packet, 300);
     const auto second = input.Take(300);
-    Require(second.size() == 1 && second[0].generation > first[0].generation, "reconnection not visible");
+    Require(second.size() == 1 && second[0].generation > resumed[0].generation, "reconnection not visible");
 
     input.Receive("A", "{}", 400);
     Require(input.State(400) == InputState::BAD_PACKET && input.Take(400).empty(), "bad packet accepted");
@@ -193,6 +214,7 @@ void DeviceTest() {
     stop["appState"]["focus"] = false;
     input.Receive("B", stop.dump(), 710);
     Require(!input.StopPressed(), "the buttons of an unknown device counted");
+    input.Receive("A", packet, 715);
     input.Receive("A", stop.dump(), 720);
     input.Receive("A", packet, 730);
     Require(input.StopPressed() && input.Take(730).size() == 1 && input.StopPressed(), "the four buttons were missed");
@@ -344,6 +366,7 @@ void SdkTest() {
         send(pxrea::Event::DEVICE_FIND, nullptr);
         fill(TrackingPacket().dump());
         send(pxrea::Event::DEVICE_STATE_JSON, state.get());
+        send(pxrea::Event::DEVICE_CONNECT, device);
         Require(headset->Take(pico_runtime::MonotonicNs()).size() == 1, "packet not received");
         std::memset(state->json, '1', sizeof(state->json));
         send(pxrea::Event::DEVICE_STATE_JSON, state.get());

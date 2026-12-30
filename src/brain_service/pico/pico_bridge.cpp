@@ -99,7 +99,7 @@ struct PicoSource final : brain_runtime::Source {
         const std::vector<BodyFrame> frames = input->Take(now);
         for (const BodyFrame &frame : frames) Follow(frame, robot);
         // A reported loss ends the windows at once, not when the last usable frame gets old. Poll() names the reason.
-        if (input->State(now) != InputState::TRACKING) return std::nullopt;
+        if (!input->CanPublish(now)) return std::nullopt;
         // Poll() reports missing packets, but not joints that stay the same in packets that keep arriving.
         if (!frames.empty() && !tracker.Updating(now)) {
             Remind(frozen_at, now, Level::kWarning, "身体数据停止更新，请检查 Motion Tracker 和全身标定");

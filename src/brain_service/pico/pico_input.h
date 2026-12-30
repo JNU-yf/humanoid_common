@@ -37,7 +37,7 @@ struct BodyFrame {
     int64_t packet_ns = 0;    ///< 上报时刻，头显时钟
     int64_t body_ns = 0;      ///< 身体姿态的时刻，头显时钟
     int64_t received_ns = 0;  ///< 收到的时刻，本机单调时钟
-    uint64_t generation = 0;  ///< 连接序号；服务或头显变化后加一
+    uint64_t generation = 0;  ///< 连续追踪的序号，切换设备或报告追踪丢失后更新
     std::array<Pose, kBodyJoints> joints;          ///< SMPL 关节顺序，22、23 为手
     std::array<int64_t, kBodyJoints> joint_ns{};   ///< 各关节的时刻，头显时钟；0 表示没有提供
     std::array<Pose, 3> devices;                   ///< 头部、左手柄、右手柄
@@ -87,6 +87,8 @@ public:
     /** @brief 按接收顺序取走 now_ns 之前收到的帧 */
     virtual std::vector<BodyFrame> Take(int64_t now_ns) = 0;
     virtual InputState State(int64_t now_ns) const = 0;
+    /** @brief 最近取走的帧仍属于当前追踪过程，且输入有效 */
+    virtual bool CanPublish(int64_t now_ns) const { return State(now_ns) == InputState::TRACKING; }
     /** @brief 上次 Restart 之后，A、B、X、Y 四个键是否同时按下过；录制文件没有按键 */
     virtual bool StopPressed() const { return false; }
     virtual bool Finished() const { return false; }
@@ -105,6 +107,7 @@ public:
     void Restart() override;
     std::vector<BodyFrame> Take(int64_t now_ns) override;
     InputState State(int64_t now_ns) const override;
+    bool CanPublish(int64_t now_ns) const override;
     bool StopPressed() const override;
 
 private:
@@ -117,6 +120,8 @@ private:
     std::set<std::string> devices_;
     std::string selected_;
     uint64_t generation_ = 0;
+    uint64_t selected_since_ = 0;  ///< 当前设备连接的首个追踪序号
+    uint64_t taken_generation_ = 0;
     InputState state_ = InputState::NO_SERVER;
     int64_t last_received_ns_ = 0;
     bool stop_pressed_ = false;

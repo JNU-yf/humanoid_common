@@ -192,7 +192,7 @@ DeviceInput::DeviceInput(std::string device, bool legacy_controllers)
     : requested_(std::move(device)), legacy_controllers_(legacy_controllers) {}
 
 void DeviceInput::Select() {
-    ++generation_;
+    selected_since_ = ++generation_;
     frames_.clear();
     selected_.clear();
     if (!server_) {
@@ -218,11 +218,8 @@ void DeviceInput::SetServer(bool connected) {
 void DeviceInput::SetDevice(const std::string &id, bool present) {
     if (id.empty()) return;
     std::lock_guard<std::mutex> lock(mutex_);
-    if (present) {
-        devices_.insert(id);
-    } else {
-        devices_.erase(id);
-    }
+    const bool changed = present ? devices_.insert(id).second : devices_.erase(id) != 0;
+    if (!changed) return;
     // Another headset must not interrupt the requested one.
     if (requested_.empty() || id == requested_) Select();
 }
@@ -236,10 +233,19 @@ void DeviceInput::Receive(const std::string &id, std::string_view text, int64_t 
     }
     Packet packet = ParsePacket(text, legacy_controllers_);
     std::lock_guard<std::mutex> lock(mutex_);
+    // Concurrent SDK callbacks can finish out of order. Honor a stop across a tracking loss
+    // on the same connection, but never accept an event from a previous device selection.
+    if (generation < selected_since_) return;
+    stop_pressed_ = stop_pressed_ || packet.stop;
     if (generation != generation_) return;
+    // An explicit loss may be followed by recovery before the consumer wakes up.
+    // Discard both queued poses and the tracker's previous calibration, but keep the stop latch.
+    if (state_ == InputState::TRACKING && packet.state != InputState::TRACKING) {
+        frames_.clear();
+        ++generation_;
+    }
     state_ = packet.state;
     last_received_ns_ = received_ns;
-    stop_pressed_ = stop_pressed_ || packet.stop;
     if (packet.state != InputState::TRACKING) return;
     packet.frame.received_ns = received_ns;
     packet.frame.generation = generation;
@@ -255,6 +261,7 @@ void DeviceInput::Restart() {
 
 std::vector<BodyFrame> DeviceInput::Take(int64_t /* now_ns */) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!frames_.empty()) taken_generation_ = generation_;
     std::vector<BodyFrame> taken(frames_.begin(), frames_.end());
     frames_.clear();
     return taken;
@@ -264,6 +271,13 @@ InputState DeviceInput::State(int64_t now_ns) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const bool receiving = !selected_.empty() && state_ != InputState::NO_PACKET;
     return receiving && now_ns - last_received_ns_ > kStaleNs ? InputState::STALE : state_;
+}
+
+bool DeviceInput::CanPublish(int64_t now_ns) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // A disconnect or loss and recovery may also occur between Take and Predict's state check.
+    return taken_generation_ == generation_ && state_ == InputState::TRACKING &&
+        now_ns - last_received_ns_ <= kStaleNs;
 }
 
 bool DeviceInput::StopPressed() const {
