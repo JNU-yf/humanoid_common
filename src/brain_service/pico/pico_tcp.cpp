@@ -9,6 +9,7 @@
 #include "pico_tcp.h"
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -26,6 +27,8 @@ namespace pico_runtime {
 namespace {
 
 constexpr uint16_t kPort = 63901;
+constexpr uint16_t kAnnouncePort = 29888;
+constexpr int64_t kAnnounceNs = 5'000'000'000;  // Same interval as the vendor service.
 constexpr int64_t kIdleNs = 30'000'000'000;  // Unity sends a heartbeat every 10 s even with tracking off.
 constexpr int64_t kHandshakeNs = 3'000'000'000;
 constexpr std::size_t kHeader = 6;
@@ -38,6 +41,22 @@ in_addr Address(const std::string &ip) {
         result.s_addr == INADDR_BROADCAST || IN_MULTICAST(ntohl(result.s_addr))) {
         throw std::runtime_error("PICO TCP requires a specific IPv4 address: " + ip);
     }
+    return result;
+}
+
+// Subnet broadcast address of a local address, 0 if it has none (/32). Take it from the netmask: replacing
+// the last octet by 255, as the vendor service does, misses the headset on a /23 network.
+in_addr Broadcast(in_addr local) {
+    in_addr result{};
+    ifaddrs *list = nullptr;
+    if (getifaddrs(&list)) return result;
+    for (const auto *item = list; item; item = item->ifa_next) {
+        if (!item->ifa_addr || !item->ifa_netmask || item->ifa_addr->sa_family != AF_INET) continue;
+        const auto address = reinterpret_cast<const sockaddr_in *>(item->ifa_addr)->sin_addr.s_addr;
+        const auto mask = reinterpret_cast<const sockaddr_in *>(item->ifa_netmask)->sin_addr.s_addr;
+        if (address == local.s_addr && ~mask) result.s_addr = address | ~mask;
+    }
+    freeifaddrs(list);
     return result;
 }
 
@@ -56,7 +75,7 @@ struct Socket {
 class TcpHeadset final : public DeviceInput {
 public:
     TcpHeadset(const std::string &ip, const std::string &peer, const std::string &device, bool legacy)
-        : DeviceInput(device, legacy), peer_(peer.empty() ? in_addr{} : Address(peer)), requested_(device) {
+        : DeviceInput(device, legacy), peer_(peer.empty() ? in_addr{} : Address(peer)), requested_(device), ip_(ip) {
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr = Address(ip);
@@ -66,6 +85,15 @@ public:
         if (listener_.fd < 0 || setsockopt(listener_.fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) ||
             bind(listener_.fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) || listen(listener_.fd, 2)) {
             throw std::system_error(errno, std::generic_category(), "PICO TCP listen " + ip + ":63901");
+        }
+        announce_to_.sin_family = AF_INET;
+        announce_to_.sin_addr = peer_.s_addr ? peer_ : Broadcast(address.sin_addr);
+        announce_to_.sin_port = htons(kAnnouncePort);
+        address.sin_port = 0;
+        announcer_.fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (announcer_.fd < 0 || setsockopt(announcer_.fd, SOL_SOCKET, SO_BROADCAST, &reuse, sizeof(reuse)) ||
+            bind(announcer_.fd, reinterpret_cast<sockaddr *>(&address), sizeof(address))) {
+            throw std::system_error(errno, std::generic_category(), "PICO announcement " + ip);
         }
         SetServer(true);
         worker_ = std::thread(&TcpHeadset::Run, this);
@@ -144,8 +172,20 @@ private:
         return true;
     }
 
+    // The app lists this address and connects once the wearer selects it: CF, 7E, LE32 size, text, timestamp, A5.
+    // Best effort, because the address can also be typed into the app.
+    void Announce() {
+        announce_at_ = MonotonicNs() + kAnnounceNs;
+        if (!announce_to_.sin_addr.s_addr) return;
+        const std::string packet = std::string("\xcf\x7e") + static_cast<char>(ip_.size()) + std::string(3, 0) +
+            ip_ + std::string(8, 0) + '\xa5';
+        sendto(announcer_.fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr *>(&announce_to_),
+            sizeof(announce_to_));
+    }
+
     void Run() {
         while (!stopping_) {
+            if (client_.fd < 0 && MonotonicNs() >= announce_at_) Announce();
             pollfd fds[] = {{listener_.fd, POLLIN, 0}, {client_.fd, POLLIN, 0}};
             if (poll(fds, 2, 50) < 0) {
                 if (errno == EINTR) continue;
@@ -163,6 +203,10 @@ private:
 
     const in_addr peer_;
     const std::string requested_;
+    const std::string ip_;
+    Socket announcer_;
+    sockaddr_in announce_to_{};
+    int64_t announce_at_ = 0;
     Socket listener_;
     Socket client_;
     std::string id_;

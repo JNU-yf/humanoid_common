@@ -778,10 +778,11 @@ pico_runtime <config.yaml> --trace session.jsonl             # 同时录制收�
 pico_runtime <config.yaml> --replay session.jsonl            # 不连头显，回放录制
 ```
 
-- `--listen` 指定运行此进程的 PC 或 K3 的本机 IPv4，填入头显应用的 PC 主机 IP。
+- `--listen` 指定运行此进程的 PC 或 K3 的本机 IPv4。没有头显连接时，每 5 秒向 UDP 29888 通告一次这个地址，
+  头显应用会弹窗列出，点选后连接。没有弹窗时，在应用的 Network 栏点 `Enter` 手动填写。
   直连接收端随 `pico_bridge` 编入 `pico_runtime`，无需额外动态库、Qt 或 gRPC。
   使用 TCP 63901，不接受通配地址。请先关闭占用该端口的厂商服务。直连只向仿真时钟发布。
-- `--peer` 可限制直连来源 IPv4，建议填写头显地址。省略则允许任意来源连接。
+- `--peer` 可限制直连来源 IPv4，建议填写头显地址，此时也只向它通告。省略则向本机所在子网广播，允许任意来源连接。
   IP 和序列号仅作筛选，协议没有认证或加密，只在可信网络使用。
   直连一次只允许一台头显，断开后可重连。不能与 `--replay`、`--sdk` 或 YAML 的 `sdk_library` 同用。
 - `--sdk` 和 `--device` 覆盖 YAML 中的 SDK 路径和设备序列号。`--device` 也适用于直连。

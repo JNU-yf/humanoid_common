@@ -282,9 +282,28 @@ private:
     const int fd_ = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 };
 
+// What the headset application receives at this address when a receiver for this peer starts.
+std::string Announcement(const char *at, const std::string &peer) {
+    const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(29888);
+    Require(inet_pton(AF_INET, at, &address.sin_addr) == 1 &&
+        bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0, "UDP bind failed");
+    const auto input = pico_runtime::OpenTcpHeadset("127.0.0.1", peer, "", false);
+    pollfd pfd{fd, POLLIN, 0};
+    char bytes[64];
+    const auto size = poll(&pfd, 1, 2000) > 0 ? recv(fd, bytes, sizeof(bytes), 0) : 0;
+    close(fd);
+    return {bytes, static_cast<std::size_t>(size)};
+}
+
 void TcpTest() {
     using pico_runtime::MonotonicNs;
     using pico_runtime::OpenTcpHeadset;
+    const std::string announcement = std::string("\xcf\x7e\x09\0\0\0", 6) + "127.0.0.1" + std::string(8, 0) + '\xa5';
+    Require(Announcement("127.0.0.1", "127.0.0.1") == announcement, "not announced to the requested headset");
+    Require(Announcement("127.255.255.255", "") == announcement, "not announced to the subnet");
     {
         auto blocked = OpenTcpHeadset("127.0.0.1", "127.0.0.2", "", false);
         Client().ExpectClosed();
