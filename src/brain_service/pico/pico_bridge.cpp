@@ -97,6 +97,8 @@ struct PicoSource final : brain_runtime::Source {
             Remind(refused_at, now, Level::kWarning, "录制和未经验证的手柄数据只用于仿真，不向实机发布");
             return std::nullopt;
         }
+        // A reported loss ends the windows at once, not when the last usable frame gets old. Poll() names the reason.
+        if (input->State(now) != InputState::TRACKING) return std::nullopt;
         // Poll() reports missing packets, but not joints that stay the same in packets that keep arriving.
         if (!frames.empty() && !tracker.Updating(now)) {
             Remind(frozen_at, now, Level::kWarning, "身体数据停止更新，请检查 Motion Tracker 和全身标定");

@@ -429,7 +429,7 @@ public:
         stop = false;
     }
     std::vector<BodyFrame> Take(int64_t) override { return std::exchange(frames, {}); }
-    InputState State(int64_t) const override { return InputState::TRACKING; }
+    InputState State(int64_t) const override { return state; }
     bool StopPressed() const override { return stop; }
     // One second of the given person that ended some time ago. Frozen joints keep the time of an old packet.
     void Show(const Body &body, int64_t ended_ms = 0, bool frozen = false) {
@@ -441,6 +441,7 @@ public:
     }
 
     std::vector<BodyFrame> frames;
+    InputState state = InputState::TRACKING;
     bool stop = false;
 };
 
@@ -531,6 +532,33 @@ void FrozenBodyTest() {
         Require(log.WaitFor("身体数据停止更新") && log.Text().find("请站直") == std::string::npos,
             "the frozen body is not reported: " + log.Text());
     }
+}
+
+// A loss that the headset reports stops the windows while the last frame is still fresh.
+void LostInputTest() {
+    auto fake = std::make_unique<FakeInput>();
+    FakeInput &input = *fake;
+    const auto setup = pico_runtime::MakeSource({}, std::move(fake));
+    brain_runtime::History history(1);
+    history.back().base_quat = {1.0, 0.0, 0.0, 0.0};
+    const auto predict = [&](InputState state) {
+        input.Show(Person());
+        input.state = state;
+        ++history.back().sequence;
+        return setup.source->Predict(history);
+    };
+    setup.source->Reset();
+    Require(predict(InputState::TRACKING).has_value(), "no window for a standing operator");
+    for (const InputState lost : {InputState::NO_SERVER, InputState::NO_DEVICE, InputState::SEVERAL_DEVICES,
+            InputState::DEVICE_MISSING, InputState::NO_PACKET, InputState::BAD_PACKET, InputState::WRONG_MODE,
+            InputState::UNFOCUSED, InputState::CONTROLLER_UNVERIFIED, InputState::CONTROLLER_LOST,
+            InputState::HEAD_LOST, InputState::BODY_LOST, InputState::STALE}) {
+        Require(!predict(lost), std::string("window published despite: ") + pico_runtime::Describe(lost));
+        Require(predict(InputState::TRACKING).has_value(), "the robot does not follow again after a short loss");
+    }
+    input.stop = true;
+    const auto prediction = predict(InputState::CONTROLLER_LOST);
+    Require(prediction && !prediction->finish_reason.empty(), "a loss hides the operator's stop");
 }
 
 // The operator ends the run with the four buttons, before or while the robot follows. Only a new run follows again.
@@ -713,7 +741,7 @@ void EndToEndTest() {
 }
 
 // What the headset sends for this frame.
-std::string TrackingPacket(const BodyFrame &frame, bool buttons) {
+std::string TrackingPacket(const BodyFrame &frame, bool buttons, bool tracked) {
     using nlohmann::json;
     const auto text = [](const Pose &pose) {
         const Eigen::Vector3d &p = pose.position;
@@ -724,7 +752,7 @@ std::string TrackingPacket(const BodyFrame &frame, bool buttons) {
     };
     json joints = json::array();
     for (const Pose &joint : frame.joints) joints.push_back({{"p", text(joint)}, {"t", frame.packet_ns}});
-    const json controller = {{"pose", text(frame.devices[1])}, {"isTracked", true}, {"trackingState", 3},
+    const json controller = {{"pose", text(frame.devices[1])}, {"isTracked", tracked}, {"trackingState", 3},
         {"primaryButton", buttons}, {"secondaryButton", buttons}};
     return json({{"timeStampNs", frame.packet_ns}, {"Input", 1}, {"appState", {{"focus", true}}},
         {"Head", {{"pose", text(frame.devices[0])}, {"status", 1}}},
@@ -732,15 +760,16 @@ std::string TrackingPacket(const BodyFrame &frame, bool buttons) {
         {"Body", {{"timeStampNs", frame.packet_ns}, {"joints", joints}}}}).dump();
 }
 
-// With a headset: its operator ends the run, letting go does not resume it, and the next run follows again.
-void OperatorStopTest() {
+// With a headset: its operator ends the run, letting go does not resume it, and the next run follows again until the
+// headset loses the controllers.
+void HeadsetTest() {
     namespace pxrea = pico_runtime::pxrea;
     using Phase = robot_base::PlannerStatus::Phase;
     using Clock = std::chrono::steady_clock;
-    const TempFile yaml(".stop.yaml");
-    const TempFile state_socket(".stop.state");
-    const TempFile action_socket(".stop.action");
-    std::ofstream(yaml.path) << Configuration("/tmp/pico_bridge_" + std::to_string(::getpid()) + ".stop");
+    const TempFile yaml(".headset.yaml");
+    const TempFile state_socket(".headset.state");
+    const TempFile action_socket(".headset.action");
+    std::ofstream(yaml.path) << Configuration("/tmp/pico_bridge_" + std::to_string(::getpid()) + ".headset");
     auto policy = CreateFollower(yaml.path);
     const auto &follower = dynamic_cast<Follower &>(*policy);
     brain_runtime::Session session(brain_runtime::LoadSource(robot_base::YamlFile::Load(yaml.path),
@@ -760,12 +789,13 @@ void OperatorStopTest() {
     policy->Reset(robot);
     rl_policy::PolicyExecutor executor;
     bool buttons = false;
+    bool tracked = true;
     const auto packet = std::make_unique<pxrea::DeviceState>();
     const auto start = Clock::now();
     const auto until = [&](const std::function<bool()> &done, int limit_ms = 10000) {
         const auto deadline = Clock::now() + std::chrono::milliseconds(limit_ms);
         while (!done() && Clock::now() < deadline) {
-            const std::string text = TrackingPacket(Frame(pico_runtime::MonotonicNs(), Person()), buttons);
+            const std::string text = TrackingPacket(Frame(pico_runtime::MonotonicNs(), Person()), buttons, tracked);
             *packet = {};
             std::memcpy(packet->device, device, sizeof(device));
             std::memcpy(packet->json, text.data(), text.size());
@@ -789,13 +819,22 @@ void OperatorStopTest() {
     const int windows = follower.followed;
     const bool resumed = until([&] { return follower.followed != windows || status.phase != Phase::READY; }, 500);
     policy->HandlePlannerRequest({2, robot_base::PlannerRequest::Operation::START, "pico_teleop", ""});
-    const bool again = until([&] { return follower.followed >= windows + 10; });
+    const bool again = until([&] { return follower.followed >= windows + 10; }) &&
+        status.phase == Phase::RUNNING && status.detail.empty();
+    const std::string next = status.detail;
+    tracked = false;
+    const int before = follower.followed;
+    const bool lost = until([&] { return status.phase == Phase::FAILED; });
+    const int late = follower.followed - before;
     running = false;
     brain.join();
     Require(followed, "the policy did not follow the operator: " + reason);
     Require(ended && ready && reason.find("A+B+X+Y") != std::string::npos, "the four buttons did not end the run: " + reason);
-    Require(!resumed, "the run went on by itself: " + status.detail);
-    Require(again && status.phase == Phase::RUNNING && status.detail.empty(), "the next run failed: " + status.detail);
+    Require(!resumed, "the run went on by itself");
+    Require(again, "the next run failed: " + next);
+    // Two windows can still be on their way. The frames before the loss would be good for 100 ms, about ten windows.
+    Require(lost && late <= 2 && status.detail.find("stopped arriving") != std::string::npos,
+        std::to_string(late) + " windows after the controllers were lost: " + status.detail);
     Require(exit_code == 0 && session.Stats().failures == 0, "the brain process reported a failure");
     policy->OnInferenceStopped();
 }
@@ -813,9 +852,10 @@ int main() {
     SourceTest();
     ReminderTest();
     FrozenBodyTest();
+    LostInputTest();
     StopTest();
     ConfigTest();
     EndToEndTest();
-    OperatorStopTest();
+    HeadsetTest();
     return 0;
 }
