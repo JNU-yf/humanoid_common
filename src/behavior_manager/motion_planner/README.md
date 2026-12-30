@@ -227,6 +227,7 @@ flowchart TD
 `brain` 是实时规划器。它向大脑进程发布机器人状态和任务指令，接收运动参考。
 两个方向各用一条发布/订阅通道，对端未启动或中途重启时规划器不阻塞。
 构建由 `HUMANOID_ENABLE_BRAIN` 控制，默认沿用 `HUMANOID_ENABLE_PERCEPTION` 的开关值。
+关闭后，列出 `brain` 规划器的配置仍能加载，跟踪策略和其他规划器照常工作，启动 `brain` 规划器时报告原因。
 类型名也可以写作 `latent_stream`。未指定 `reference_type` 时使用 `latent/v1`。
 
 跟踪器注册时默认支持规划器。无需私有配置的实现只需提供工厂，禁用规划器可将

@@ -332,6 +332,9 @@ if(BUILD_RL)
         # 规划器类型 brain：与大脑进程交换机器人状态和动作段
         target_sources(behavior_manager PRIVATE src/behavior_manager/motion_planner/brain_planner.cpp)
         target_link_libraries(behavior_manager PRIVATE humanoid_brain_link)
+    else()
+        # 只登记类型名：列出大脑规划器的配置照常加载，启动它时报告原因
+        target_sources(behavior_manager PRIVATE src/behavior_manager/motion_planner/brain_planner_unavailable.cpp)
     endif()
     target_include_directories(behavior_manager
         PUBLIC
@@ -933,6 +936,7 @@ if(BUILD_RL)
         add_test(NAME motion_planner COMMAND test_motion_planner)
         set_tests_properties(motion_planner PROPERTIES TIMEOUT 60)
         if(HUMANOID_ENABLE_BRAIN)
+            target_compile_definitions(test_motion_planner PRIVATE HAS_BRAIN_PLANNER)
             add_executable(test_brain_planner example/behavior_manager/test_brain_planner.cpp)
             target_include_directories(test_brain_planner PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/include
