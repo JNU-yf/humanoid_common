@@ -82,21 +82,21 @@ struct PicoSource final : brain_runtime::Source {
 
     std::optional<brain_runtime::Prediction> Predict(const brain_runtime::History &history) override {
         const brain_link::RobotStateSample &robot = history.back();
-        const int64_t now = MonotonicNs();
-        // Releasing the buttons does not resume: only Reset(), i.e. a new run, clears the stop.
-        const bool stop = input->StopPressed();
-        const std::vector<BodyFrame> frames = stop ? std::vector<BodyFrame>{} : input->Take(now);
-        for (const BodyFrame &frame : frames) Follow(frame, robot);
+        // The session asks again until the next state arrives. A recording must not play on without the robot.
         if (robot.sequence == answered) return std::nullopt;
         answered = robot.sequence;
-        if (stop) {
-            Remind(stopped_at, now, Level::kInfo, kStopped);
-            return brain_runtime::Prediction{robot.time, {}, kStopped};
-        }
+        const int64_t now = MonotonicNs();
         if (config.simulation_only && robot.clock != "sim") {
             Remind(refused_at, now, Level::kWarning, "录制和未经验证的手柄数据只用于仿真，不向实机发布");
             return std::nullopt;
         }
+        // Releasing the buttons does not resume: only Reset(), i.e. a new run, clears the stop.
+        if (input->StopPressed()) {
+            Remind(stopped_at, now, Level::kInfo, kStopped);
+            return brain_runtime::Prediction{robot.time, {}, kStopped};
+        }
+        const std::vector<BodyFrame> frames = input->Take(now);
+        for (const BodyFrame &frame : frames) Follow(frame, robot);
         // A reported loss ends the windows at once, not when the last usable frame gets old. Poll() names the reason.
         if (input->State(now) != InputState::TRACKING) return std::nullopt;
         // Poll() reports missing packets, but not joints that stay the same in packets that keep arriving.

@@ -533,6 +533,30 @@ void SourceTest() {
         "the heading must stay the one of the calibration");
     robot.clock = "robot";
     Require(!predict(), "simulation input published to a robot");
+    input.stop = true;
+    Require(!predict(), "simulation input ended the run of a robot");
+}
+
+// The session asks again while the robot sends nothing new. A recording must wait for the robot.
+void RepeatedStateTest() {
+    const TempFile file(".repeated.jsonl");
+    {
+        pico_runtime::TraceWriter trace(file.path);
+        for (int i = 0; i < 10; ++i) trace.Write(Frame(1000 * kMs + i * kFrameNs, Person()));
+    }
+    const auto setup = pico_runtime::MakeSource({}, pico_runtime::OpenRecording(file.path));
+    brain_runtime::History history(1);
+    history.back().base_quat = {1.0, 0.0, 0.0, 0.0};
+    history.back().sequence = 1;
+    setup.source->Reset();
+    for (int i = 0; i < 20; ++i) {  // Twice as long as the recording.
+        setup.source->Predict(history);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    Require(!setup.source->Finished(), "a recording played on without the robot");
+    ++history.back().sequence;
+    setup.source->Predict(history);
+    Require(setup.source->Finished(), "a recording does not go on with the next state");
 }
 
 // The robot's first states can arrive before the first frame, when there is no stance to describe yet.
@@ -912,6 +936,7 @@ int main() {
     RecordedRunsTest(220);
     WriteFailureTest();
     SourceTest();
+    RepeatedStateTest();
     ReminderTest();
     FrozenBodyTest(false);
     FrozenBodyTest(true);
