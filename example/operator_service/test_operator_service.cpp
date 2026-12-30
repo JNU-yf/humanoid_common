@@ -1739,6 +1739,26 @@ motion_planners:
         service.Tick();
         assert(untouched() && call(session, "acquire") == "ok");
     }
+    // Velocity limits change nothing for a planner whose reference comes from another process.
+    for (const std::string type : {"brain", "latent_stream"}) {
+        auto limited = load("{type: brain, enabled_in: [sim]}", "{type: " + type +
+            ", enabled_in: [sim], command: {limits: {max_vx: 0.5, max_vy: 0.3, max_wz: 1.0}}}");
+        std::filesystem::remove(path);
+        limited.token = config.token;
+        limited.status_timeout = limited.lease_ms = 5000;
+        Service following(limited);
+        status.planner.phase = Phase::RUNNING;
+        following.UpdateStatus(status, {});
+        following.UpdateStatus(status, {});
+        const auto peer = following.Open();
+        const auto accepted = [&](const std::string &op, const Json &args = Json::object()) {
+            return following.Handle(peer, {{"v", 1}, {"id", ++id}, {"op", op}, {"args", args}}).at("ok").get<bool>();
+        };
+        assert(accepted("hello", {{"token", config.token}}) && accepted("acquire"));
+        assert(following.Command().planner.operation == Operation::NONE);
+        following.Disconnect(peer);
+        assert(following.Command().planner.operation == Operation::STOP);
+    }
     // Planners that no action names are stopped in their own list only.
     status.planner.planner = "lab";
     status.planner.phase = Phase::RUNNING;
