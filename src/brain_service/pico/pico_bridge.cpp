@@ -88,7 +88,7 @@ struct PicoSource final : brain_runtime::Source {
         answered = robot.sequence;
         const int64_t now = MonotonicNs();
         if (config.simulation_only && robot.clock != "sim") {
-            Remind(refused_at, now, Level::kWarning, "当前头显输入模式只用于仿真，不向实机发布");
+            Remind(refused_at, now, Level::kWarning, "录制回放只用于仿真，不向实机发布");
             return std::nullopt;
         }
         // Releasing the buttons does not resume: only Reset(), i.e. a new run, clears the stop.
@@ -192,7 +192,7 @@ brain_runtime::Setup Open(const robot_base::YamlFile &yaml, const brain_runtime:
     if (!listen.empty() && (!config.sdk_library.empty() || !replay.empty())) {
         Invalid("--listen", "不能与 --sdk、sdk_library 或 --replay 同时使用");
     }
-    config.simulation_only = !replay.empty() || !listen.empty();
+    config.simulation_only = !replay.empty();
     std::unique_ptr<BodyInput> input;
     if (!listen.empty()) {
         input = OpenTcpHeadset(listen, peer, config.device);
