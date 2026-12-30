@@ -127,6 +127,9 @@ std::vector<ActionChoice> OperatorTools::Available(const operator_service::Statu
         for (const auto& policy : client_.Policies()) {
             if (policy.name == status.policy) live = policy.actions;
         }
+        // 由规划器执行的动作（例如遥操）没有动作阶段，要一直持有控制权；这里的工具做完就释放，不提供它们。
+        live.erase(std::remove_if(live.begin(), live.end(),
+            [](const operator_service::Action& action) { return !action.planner.empty(); }), live.end());
     }
     std::vector<ActionChoice> available;
     if (options_.actions.empty()) {

@@ -1240,6 +1240,42 @@ std::set<int> NativeThreadIds() {
 
 enum class PlannerPlacement { kInherit, kThreadAffinity, kWorkerAffinity, kIdle };
 
+// The operator service carries out an action that names a planner; the tracker only knows the motion files.
+void TestPlannerActionCatalog() {
+    const TempSonicReference reference(29);
+    const auto load = [&](const std::string &standby, const std::string &follow) {
+        auto yaml = SonicPlannerYaml(reference.Path(),
+            "  walker: {type: sonic_planner, model_path: planner.onnx}\n", "          planners: [walker]\n");
+        const auto replace = [&](const std::string &from, const std::string &to) {
+            yaml.replace(yaml.find(from), from.size(), to);
+        };
+        replace("action_names: [idle]", "action_names: [follow, idle]");
+        replace("default_action: idle", "default_action: " + standby);
+        replace("  actions:\n", "  actions:\n    follow: " + follow + "\n");
+        const TempReference file("planner_action", yaml);
+        return LoadConfig(file.Path().string(), "tracker", fs::temp_directory_path().string());
+    };
+    const auto rejected = [&](const std::string &standby, const std::string &follow, const std::string &reason) {
+        try {
+            static_cast<void>(load(standby, follow));
+        } catch (const std::runtime_error &error) {
+            return std::string(error.what()).find(reason) != std::string::npos;
+        }
+        return false;
+    };
+    const auto catalog = load("idle", "{display_name: Follow, planner: walker}").reference_motion_catalog;
+    Require(catalog.default_action == "idle" && catalog.actions.size() == 1 && catalog.actions[0].name == "idle",
+        "a planner action must not reach the tracker's catalog");
+    Require(rejected("follow", "{planner: walker}", "待命动作必须使用动作文件"),
+        "the standby reference must come from a motion file");
+    Require(rejected("idle", "{planner: runner}", "未在 motion_planners 下登记"),
+        "an action must name a registered planner");
+    Require(rejected("idle", "{planner: walker, file: " + reference.Path().string() + "}", "不能同时配置"),
+        "an action is either a motion file or a planner");
+    Require(rejected("idle", "{display_name: Follow}", "follow.file"),
+        "an action without a planner still needs its motion file");
+}
+
 void TestSonicPlannerCheckCadence() {
     using behavior_manager::policy_adapter::SonicPlanner;
     using behavior_manager::policy_adapter::SonicPlannerConfig;
@@ -3166,6 +3202,7 @@ int main(int argc, char **argv) {
         TestActionReferencePaths();
         TestInstinctMJReferenceConfig();
         TestSonicPlannerConfig();
+        TestPlannerActionCatalog();
         TestSonicPlannerCheckCadence();
         TestSonicPlannerScheduling(PlannerPlacement::kInherit);
         TestSonicPlannerScheduling(PlannerPlacement::kThreadAffinity);

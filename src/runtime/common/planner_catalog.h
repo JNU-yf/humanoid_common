@@ -85,6 +85,34 @@ inline std::vector<PlannerEntry> LoadPolicyPlanners(
     return result;
 }
 
+/**
+ * @brief Planners that carry out interactive actions, keyed by action name
+ *
+ * An entry of an action catalog names either a motion file or, under planner, a
+ * registered planner that is started and stopped in its place. Policies sharing a
+ * catalog offer such an action only when they accept the planner.
+ */
+inline std::map<std::string, std::string> LoadActionPlanners(
+        const robot_base::YamlFile &yaml, const std::string &catalog) {
+    std::map<std::string, std::string> result;
+    if (catalog.empty()) return result;
+    for (const auto &name : yaml.Read<std::vector<std::string>>(catalog + ".action_names")
+            .value_or(std::vector<std::string>{})) {
+        const std::string action = catalog + ".actions." + name;
+        if (!yaml.Contains(action + ".planner")) continue;
+        const auto planner = yaml.Read<std::string>(action + ".planner").value_or("");
+        if (planner.empty() || !yaml.Contains(PlannerBase(planner) + ".type")) {
+            throw std::runtime_error("[runtime] " + action + ".planner 引用的规划器未在 motion_planners 下登记 type: "
+                + planner);
+        }
+        if (yaml.Contains(action + ".file")) {
+            throw std::runtime_error("[runtime] " + action + " 不能同时配置 file 和 planner");
+        }
+        result[name] = planner;
+    }
+    return result;
+}
+
 /** @brief Velocity command limits of every planner referenced by a selectable policy. */
 inline PolicyCommandLimitMap LoadPlannerCommandLimits(const robot_base::YamlFile &yaml) {
     PolicyCommandLimitMap result;

@@ -96,6 +96,28 @@ SONIC 的 `exposed_outputs` 可声明模型的附加输出，供诊断读取，�
 跟踪策略，不限制规划器类型是否依赖模型。`auto_planner` 须是 `planners` 中列出的实时
 规划器。字段名是 `planners`，值为列表，写成 `policy_adapter.planner` 时加载报错。
 
+### 由规划器执行的动作
+
+动作目录的条目可以用 `planner` 代替 `file`。操作员在交互动作列表中选择它就会启动该规划器，取消动作则停止
+规划器并回到待命：
+
+```yaml
+sonic_actions:
+  default_action: standing
+  action_names: [standing, walk_by_stick]
+  actions:
+    standing: {display_name: 平稳站立, file: policy/sonic/references/standing}
+    walk_by_stick: {display_name: 摇杆行走, planner: sonic_planner, enabled_in: [sim]}
+```
+
+- `planner` 须是 `motion_planners` 中登记的名字，不能与 `file` 同时配置，也不能用作 `default_action`。
+- 只在当前策略的 `policy_adapter.planners` 列出该规划器、且动作与规划器的 `enabled_in` 都包含当前环境时
+  出现在操作端目录中。
+- 启动时不带 `argument`，配置了 `presets` 的规划器使用第一项。规划器仍可从规划器列表启动，两个入口等效。
+- 语音和 MCP 工具只提供有动作文件的动作。
+
+### 跟踪策略的要求
+
 `bfm_zero` 接受带根位姿和关节位置的实时连续轨迹。第 0 帧供速度差分，
 随后至少需要 `encoder.frames` 帧，帧率与 `motion_fps` 一致。每次发布在后台
 批量编码。推理线程按轨迹起点取样，连续发布直接替换，进入和退出时按

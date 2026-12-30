@@ -141,8 +141,8 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .planner-panel #start-planner { flex: 1; }
 .planner-panel > input { width: 100%; margin-top: 8px; }
 .planner-detail { margin: 12px 0 0; font-size: 11px; line-height: 1.6; color: #58634f; overflow-wrap: anywhere; min-height: 18px; }
-#planner-state[data-phase="RUNNING"] { color: #496e09; font-weight: 600; }
-#planner-state[data-phase="FAILED"] { color: #b3402e; font-weight: 600; }
+#planner-state[data-phase="RUNNING"], #action-state[data-phase="RUNNING"] { color: #496e09; font-weight: 600; }
+#planner-state[data-phase="FAILED"], #action-state[data-phase="FAILED"] { color: #b3402e; font-weight: 600; }
 .request { display: flex; flex-direction: column; gap: 8px; margin-top: 20px; font-size: 11px; }
 .request > span { color: var(--muted); }
 .request strong { color: #58634f; font-weight: 400; overflow-wrap: anywhere; line-height: 1.6; min-height: 18px; }

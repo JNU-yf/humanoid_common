@@ -296,9 +296,11 @@ int main(int argc, char* argv[]) {
         "rl_policy:\n  onnx_infer:\n    policy_names: [test_policy]\n    policies:\n      test_policy:\n"
         "        command:\n          limits: {max_vx: 0.1, max_vy: 0.1, max_wz: 0.2}\n"
         "        policy_adapter:\n          type: joint_trajectory\n"
-        "          action_names: [wave, long_wave, refuse]\n          actions:\n"
+        "          planners: [follow]\n"
+        "          action_names: [wave, teleop, long_wave, refuse]\n          actions:\n"
         "            wave: {display_name: Wave}\n            long_wave: {display_name: Long Wave}\n"
-        "            refuse: {display_name: Refuse}\n";
+        "            refuse: {display_name: Refuse}\n            teleop: {display_name: Teleop, planner: follow}\n"
+        "motion_planners:\n  follow: {type: brain}\n";
     const auto connection_file = (root / "state/humanoid-operator/voice_mcp_test/connection.json").string();
 
     // 服务没起来：工具报错而不是挂住。
@@ -335,6 +337,7 @@ int main(int argc, char* argv[]) {
         mcp.Initialize();
         const json tools = mcp.Request("tools/list")["result"]["tools"];
         const json action = tools[0]["inputSchema"]["properties"]["action"];
+        require(phone.Policies()[0].actions[1].planner == "follow", "the operator sees the planner action");
         require(action["enum"] == json({"wave", "long_wave", "refuse"}), "live catalog: " + action.dump());
         require(Contains(tools[0]["description"].get<std::string>(), "wave=Wave"), "catalog names in description");
 

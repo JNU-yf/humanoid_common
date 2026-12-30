@@ -730,23 +730,30 @@ function render() {
   $("start-planner").disabled = !rl || busy || engaged || actionBusy || !selectedPlanner;
   $("stop-planner").disabled = !rl || busy || !plannerShown;
   $("start-action").disabled = !actionReady || busy || actionBusy || engaged || !actions.length;
+  // 由规划器执行的动作（例如遥操）没有动作阶段：状态、进度和停止按钮跟随它的规划器
+  const plannerAction = !actionBusy && (engaged || status?.planner?.phase === 'FAILED') &&
+    actions.find(a => a.planner && a.planner === status.planner.name);
   const full = !!(online && owns && status.admin && !trajectory && !fault?.active && !fault?.latched && !document.hidden &&
     !suspended && document.body.dataset.mode === "control");
   forum?.(full && status.state === "RL" && !!catalog?.full_audio,
-    {policy:status?.policy, request:status?.request, interaction:status?.interaction, actions:actions.map(a => a.key)},
+    {policy:status?.policy, request:status?.request, interaction:status?.interaction,
+      actions:actions.filter(a => !a.planner).map(a => a.key)},
     !!(busy || actionBusy || engaged));
   fullAudio?.(full && status.environment === "real" && !!catalog?.full_audio);
   booth?.update(catalog?.booth, !!(online && status?.admin && owns && trajectory &&
     document.body.dataset.mode === "control" && !document.hidden && !suspended && !fault?.active && !fault?.latched && status.state === "TRAJECTORY"),
     !$("start-action").disabled, status?.request);
-  $("cancel-action").disabled = !actionReady || busy || !actionBusy;
+  $("cancel-action").disabled = !actionReady || busy || !(actionBusy || plannerAction);
   $("start-reference").hidden = trajectory || !p?.manual_reference;
   $("start-reference").disabled = !rl || busy;
-  const actionPhase = status?.interaction.phase || "IDLE";
-  $("action-state").textContent = actionPhases[actionPhase] || actionPhase;
+  const actionPhase = plannerAction ? status.planner.phase : status?.interaction.phase || "IDLE";
+  const actionProgress = plannerAction ? plannerProgress : status?.interaction.progress || 0;
+  $("action-state").textContent = plannerAction
+    ? `${plannerAction.display_name} · ${plannerPhases[actionPhase] || actionPhase}`
+    : actionPhases[actionPhase] || actionPhase;
   $("action-state").dataset.phase = actionPhase;
-  $("progress").value = status?.interaction.progress || 0;
-  $("progress-label").textContent = `${Math.round((status?.interaction.progress || 0) * 100)}%`;
+  $("progress").value = actionProgress;
+  $("progress-label").textContent = plannerAction && !plannerProgress ? '' : `${Math.round(actionProgress * 100)}%`;
   const r = status?.request;
   if (activeRequest && r?.sequence === activeRequest && r.phase !== "accepted") {
     tell(`${operationNames[r.operation] || r.operation} · ${phaseNames[r.phase] || r.phase} · ${descriptions[r.message] || r.message}`);
@@ -986,8 +993,13 @@ $("start-planner").onclick = () => {
 };
 $("stop-planner").onclick = () => { endMotion(); request('planner_stop'); };
 $("select-policy").onclick = () => { endMotion(); request('policy', {policy:$("policy").value}); };
-$("start-action").onclick = () => request('interaction', {action:$("action").value});
-$("cancel-action").onclick = () => request('cancel');
+$("start-action").onclick = () => {
+  const action = $("action").value;
+  // 由规划器执行的动作与启动、停止规划器一样，先清除按住的速度
+  if (activePolicy()?.actions.some(a => a.key === action && a.planner)) endMotion();
+  request('interaction', {action});
+};
+$("cancel-action").onclick = () => { if (plannerEngaged()) endMotion(); request('cancel'); };
 $("start-reference").onclick = () => request('reference_start');
 $("ack").onclick = () => request('ack');
 $("login").onsubmit = e => {

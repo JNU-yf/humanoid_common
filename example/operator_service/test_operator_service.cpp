@@ -1410,7 +1410,7 @@ void TestPlanner() {
     assert(near(reply.at("data").at("target_velocity").at("vx"), 0.8));
     assert(near(reply.at("data").at("target_velocity").at("wz"), -1.0));
     assert(refused("not_ready", "interaction", {{"action", "wave"}}));
-    // A realtime planner keeps running on a zero command when control is released.
+    // A velocity-driven planner keeps running on a zero command when control is released.
     assert(call("release").at("ok"));
     assert(idle() && service.Command().vx == 0 && service.Command().wz == 0);
     assert(service.Command().interaction.operation == robot_base::InteractionRequest::Operation::CANCEL);
@@ -1583,6 +1583,211 @@ void TestPlanner() {
     controlled.UpdateStatus(status, {});
     assert(controlled.PreviewPath().empty());
 }
+// An action of the catalog can name a planner instead of a motion file.
+void TestPlannerAction() {
+    using namespace operator_service;  // NOLINT(build/namespaces)
+    using Environment = robot_base::RuntimeEnvironment;
+    using Phase = robot_base::PlannerStatus::Phase;
+    using ActionPhase = robot_base::InteractionStatus::Phase;
+    using ActionOperation = robot_base::InteractionRequest::Operation;
+    using Operation = robot_base::PlannerRequest::Operation;
+    const auto path = std::filesystem::temp_directory_path() /
+        ("operator_planner_action_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const std::string yaml = R"(
+rl_policy:
+    onnx_infer:
+        policy_names: [track, other]
+        policies:
+            track: {policy_adapter: {type: sonic, catalog: body_actions, planners: [follow, walker, lab]}}
+            other: {policy_adapter: {type: sonic, catalog: body_actions, planners: [walker]}}
+body_actions:
+    action_names: [stand, teleop, stroll]
+    actions:
+        stand: {display_name: Stand, file: stand}
+        teleop: {display_name: 遥操, planner: follow}
+        stroll: {planner: walker, enabled_in: [sim]}
+motion_planners:
+    follow: {type: brain, enabled_in: [sim]}
+    walker: {type: walker_model}
+    lab: {type: lab_model}
+)";
+    const auto load = [&](const std::string &from = "", const std::string &to = "") {
+        auto text = yaml;
+        const auto at = text.find(from);
+        assert(at != std::string::npos);
+        std::ofstream(path) << text.replace(at, from.size(), to);
+        return LoadConfig(path.string());
+    };
+    const auto error = [&](const std::string &from, const std::string &to) {
+        try {
+            load(from, to);
+        } catch (const std::exception &e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    assert(error("planner: follow}", "planner: ghost}").find("teleop.planner") != std::string::npos);
+    assert(error("planner: follow}", "planner: ''}").find("teleop.planner") != std::string::npos);
+    assert(error("planner: follow}", "planner: follow, file: teleop}").find("teleop") != std::string::npos);
+    auto config = load();
+    std::filesystem::remove(path);
+    config.token = "operator";
+    config.voice_token = "voice";
+    config.status_timeout = config.lease_ms = 5000;
+    Service service(config);
+    const auto listed = [&](int policy) {
+        const auto catalog = service.Catalog();
+        std::vector<std::string> keys;
+        for (const auto &action : catalog.at("policies")[policy].at("actions")) keys.push_back(action.at("key"));
+        return keys;
+    };
+    using Keys = std::vector<std::string>;
+    // Both the action and its planner must be enabled in the reported environment.
+    assert(listed(0) == Keys{"stand"} && listed(1) == Keys{"stand"});
+    robot_base::ControlStatus status;
+    status.mode = robot_base::ControlMode::RL;
+    status.active_policy = "track";
+    status.hmi_connected = true;
+    status.environment = Environment::REAL;
+    const auto update = [&] { service.UpdateStatus(status, {}); };
+    update();
+    update();
+    assert(listed(0) == Keys{"stand"} && listed(1) == Keys{"stand"});
+    status.environment = Environment::SIMULATION;
+    update();
+    // A policy that does not accept the planner does not offer its action.
+    assert((listed(0) == Keys{"stand", "teleop", "stroll"}) && (listed(1) == Keys{"stand", "stroll"}));
+    {
+        const auto entry = service.Catalog().at("policies")[0];
+        assert(!entry.at("actions")[0].contains("planner") && entry.at("actions")[1].at("planner") == "follow");
+        const auto actions = DecodePolicy(entry).actions;
+        assert(actions[0].planner.empty() && actions[1].planner == "follow" && actions[1].display_name == "遥操");
+    }
+    const auto session = service.Open();
+    uint64_t id = 0;
+    const auto call = [&](uint64_t from, const std::string &op, const Json &args = Json::object()) {
+        const auto reply = service.Handle(from, {{"v", 1}, {"id", ++id}, {"op", op}, {"args", args}});
+        return reply.at("code").get<std::string>();
+    };
+    const auto teleop = [&] { return call(session, "interaction", {{"action", "teleop"}}); };
+    const auto command = [&] { return service.Command(); };
+    const auto untouched = [&] {
+        return command().planner.operation == Operation::NONE &&
+            command().interaction.operation == ActionOperation::NONE;
+    };
+    assert(call(session, "hello", {{"token", config.token}}) == "ok" && call(session, "acquire") == "ok");
+    for (const auto *invalid : {"ghost", ""})
+        assert(call(session, "interaction", {{"action", invalid}}) == "not_ready");
+    assert(call(session, "interaction", {{"action", 3}}) == "bad_request" && untouched());
+    status.environment = Environment::REAL;
+    update();
+    assert(teleop() == "unavailable" && untouched());
+    status.environment = Environment::SIMULATION;
+    status.active_policy = "other";
+    update();
+    assert(teleop() == "not_ready" && untouched());
+    status.active_policy = "track";
+    status.interaction.phase = ActionPhase::PLAYING;
+    update();
+    assert(teleop() == "not_ready" && untouched());  // Another action plays.
+    status.interaction.phase = ActionPhase::IDLE;
+    status.mode = robot_base::ControlMode::ZERO;
+    update();
+    assert(teleop() == "not_ready" && untouched());
+    status.mode = robot_base::ControlMode::RL;
+    update();
+
+    // Starting the action starts its planner; no motion file is requested.
+    assert(teleop() == "accepted" && service.Snapshot().request.operation == "planner");
+    assert(command().planner.operation == Operation::START && command().planner.planner == "follow");
+    assert(command().planner.argument.empty() && command().interaction.operation == ActionOperation::NONE);
+    status.planner.planner = "follow";
+    status.planner.request_accepted = true;
+    const auto acknowledge = [&](Phase phase) {
+        status.planner.sequence = command().planner.sequence;
+        status.planner.phase = phase;
+        update();
+        assert(service.Snapshot().request.phase == "completed" && untouched());
+    };
+    acknowledge(Phase::WARMING);
+    // Cancelling the action stops the planner in every phase, also after it failed.
+    for (const auto phase : {Phase::WARMING, Phase::RUNNING, Phase::FAILED}) {
+        status.planner.phase = phase;
+        update();
+        if (phase != Phase::FAILED) assert(teleop() == "not_ready");  // It runs already.
+        assert(untouched() && call(session, "cancel") == "accepted");
+        assert(service.Snapshot().request.operation == "planner_stop");
+        assert(command().planner.operation == Operation::STOP);
+        assert(command().interaction.operation == ActionOperation::NONE);
+        acknowledge(Phase::READY);
+    }
+    // A failed planner can be started again without clearing the failure first.
+    status.planner.phase = Phase::FAILED;
+    update();
+    assert(teleop() == "accepted" && command().planner.operation == Operation::START);
+    acknowledge(Phase::RUNNING);
+    // A zero velocity does not end teleoperation, so its planner stops when the operator leaves.
+    for (const auto phase : {Phase::WARMING, Phase::RUNNING}) {
+        status.planner.phase = phase;
+        update();
+        assert(untouched() && call(session, "release") == "ok");
+        assert(command().planner.operation == Operation::STOP);
+        status.interaction.sequence = command().interaction.sequence;
+        status.planner.sequence = command().planner.sequence;
+        status.planner.phase = Phase::READY;
+        update();
+        service.Tick();
+        assert(untouched() && call(session, "acquire") == "ok");
+    }
+    // Planners that no action names are stopped in their own list only.
+    status.planner.planner = "lab";
+    status.planner.phase = Phase::RUNNING;
+    update();
+    assert(teleop() == "not_ready" && call(session, "cancel") == "not_ready" && untouched());
+    // Without a planner, cancelling keeps addressing the motion files.
+    status.planner = {};
+    update();
+    assert(call(session, "cancel") == "accepted");
+    assert(command().interaction.operation == ActionOperation::CANCEL);
+    assert(command().planner.operation == Operation::NONE);
+
+    // Speech never hands the robot to a planner, whatever the policy's list of spoken actions says.
+    config.managed_motion = true;
+    config.joint_names = {"hip"};
+    config.voice_actions["track"] = {"teleop"};
+    Service managed(config);
+    status = {};
+    status.mode = robot_base::ControlMode::RL;
+    status.active_policy = "track";
+    status.hmi_connected = true;
+    status.environment = Environment::SIMULATION;
+    robot_base::RobotFeedback feedback;
+    feedback.available = feedback.fresh = feedback.has_base_imu = true;
+    feedback.stream_id = feedback.num_dof = 1;
+    const auto sample = [&] {
+        managed.UpdateStatus(status, {});
+        feedback.sequence = ++feedback.packet_sequence;
+        feedback.received_at_unix_s = UnixTimeSeconds();
+        managed.UpdateFeedback(feedback);
+        managed.Tick();
+    };
+    sample();
+    std::this_thread::sleep_for(std::chrono::milliseconds(215));
+    sample();
+    const auto web = managed.Open(), voice = managed.Open();
+    const auto request = [&](uint64_t from, const std::string &op, const Json &args = Json::object()) {
+        return managed.Handle(from, {{"v", 1}, {"id", ++id}, {"op", op}, {"args", args}});
+    };
+    const auto revision = [&] {
+        return Json{{"revision", managed.StatusMessage(voice).at("automation").at("revision")}};
+    };
+    assert(request(web, "hello", {{"token", config.token}}).at("ok"));
+    assert(request(voice, "hello", {{"token", config.voice_token}}).at("ok"));
+    assert(request(voice, "voice_register", {{"policies", {"track"}}}).at("ok"));
+    assert(request(web, "voice_grant", revision()).at("ok") && request(voice, "acquire", revision()).at("ok"));
+    assert(request(voice, "interaction", {{"action", "teleop"}}).at("message") == "action is not enabled for voice");
+    assert(managed.Command().planner.operation == Operation::NONE);
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1599,6 +1804,7 @@ int main(int argc, char **argv) {
     TestEnvironment();
     TestStartupModes();
     TestPlanner();
+    TestPlannerAction();
     using operator_service::Config;
     using operator_service::DecodeStatus;
     using operator_service::Encode;

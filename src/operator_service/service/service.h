@@ -165,6 +165,8 @@ private:
     // Velocity range, presets and smoothing in effect: the running planner's, else the policy's.
     const Policy *CommandPolicy() const;
     const Planner *ActivePlanner(const std::string &name) const;
+    // Action that an interaction or cancel request refers to when a planner carries it out.
+    const Action *PlannerAction(const std::string &op, const Json &args) const;
     bool PlannerEnabled(const std::string &planner) const;
     bool PolicyEnabled(const std::string &policy) const;
     bool ActionEnabled(const std::string &policy, const std::string &action) const;

@@ -21,6 +21,7 @@ struct Velocity {
 struct Action {
     std::string key;
     std::string display_name;
+    std::string planner{};  // Planner that carries out the action; empty for a motion file.
 };
 // True when the slow and fast teleop presets give different speeds within [minimum, maximum].
 inline bool SpeedModesDiffer(const Velocity &minimum, const Velocity &maximum,
@@ -64,6 +65,11 @@ struct Planner {
     std::optional<Velocity> fast_limits;
     std::vector<PlannerPreset> presets;
     bool instruction_mode = false;  // Empty argument waits in standby. A preset key replaces the current instruction.
+    // Velocity commands steer the planner, so a zero velocity makes the robot stand still.
+    bool VelocityDriven() const {
+        const auto moves = [](const Velocity &v) { return v.vx != 0 || v.vy != 0 || v.wz != 0; };
+        return category != "offline" && !instruction_mode && (moves(minimum) || moves(maximum));
+    }
     bool HasSpeedModes() const { return SpeedModesDiffer(minimum, maximum, slow_limits, fast_limits); }
 };
 struct Policy {

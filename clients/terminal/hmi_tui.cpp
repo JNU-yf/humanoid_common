@@ -232,7 +232,7 @@ void Run(operator_service::Client *client) {
             if (key == kUp || key == 'k') cursor = std::max(0, cursor - 1);
             if (key == kDown || key == 'j') cursor = std::min(std::max(0, count - 1), cursor + 1);
             if ((key == '\r' || key == '\n') && count) {
-                if (policies) clear();
+                if (policies || !(*actions)[cursor].planner.empty()) clear();
                 const auto response = policies ? client->SelectPolicy(view.policies[cursor].name)
                     : client->StartInteraction((*actions)[cursor].key);
                 reply(response, policies ? "选择策略" : "播放动作");

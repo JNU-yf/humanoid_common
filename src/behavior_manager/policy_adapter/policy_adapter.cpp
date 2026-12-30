@@ -18,6 +18,7 @@
 #include "motion_planner/reference/latent.h"
 #include "motion_planner/reference/smpl_window.h"
 #include "motion_planner/planner_binding.h"
+#include "planner_catalog.h"
 #include "runtime_logger.h"
 
 #include <cnpy.h>
@@ -3025,7 +3026,14 @@ Config LoadConfig(const std::string &yaml_path,
                     robot_base::EnvironmentSet::FromYaml(yaml, policy_base + ".enabled_in"))) {
                 throw std::runtime_error(standby_path + " must cover every environment of " + policy_name);
             }
+            // The operator service starts these through their planner; they have no motion file.
+            const auto planner_actions = runtime_config::LoadActionPlanners(yaml, catalog_base);
+            if (planner_actions.count(motion_catalog.default_action)) {
+                throw std::runtime_error("[policy_adapter] 待命动作必须使用动作文件，不能由规划器执行: " +
+                    catalog_base + ".actions." + motion_catalog.default_action);
+            }
             for (const auto &name : action_names) {
+                if (planner_actions.count(name)) continue;
                 const std::string action_base =
                     catalog_base + ".actions." + name;
                 ReferenceMotionConfig action;

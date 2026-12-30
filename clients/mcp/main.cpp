@@ -34,7 +34,7 @@ void Usage(const char* program) {
         << "  --robot <name>          机型名，连接文件取\n"
         << "                          ${XDG_STATE_HOME:-~/.local/state}/humanoid-operator/<name>/connection.json\n"
         << "  --connection <file>     直接指定 hmi_runtime 写出的连接文件\n"
-        << "  --actions <list>        允许的动作，逗号分隔，可写 key=显示名；默认机器人当前动作目录里的全部\n"
+        << "  --actions <list>        允许的动作，逗号分隔，可写 key=显示名；默认机器人当前动作目录里的全部动作文件\n"
         << "  --name <name>           在操作服务里显示的客户端名 (默认: voice)\n"
         << "  --renew-ms <ms>         动作期间续租间隔 (默认: 300，须小于服务的 lease_ms)\n"
         << "stdin/stdout 是 MCP 通道（每行一条 JSON-RPC），日志写 stderr。\n";

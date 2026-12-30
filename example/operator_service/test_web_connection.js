@@ -16,7 +16,7 @@ const initialStatus = {state: "RL", policy: "walk", online: true, owns_control: 
     owner: "", age_ms: 0, request: {}, interaction: {}, velocity: {vx: 0, vy: 0, wz: 0}};
 async function flush() { for (let i = 0; i < 8; ++i) await Promise.resolve(); }
 
-function harness() {
+function harness(modules = {}) {
     let now = 100, timerId = 0;
     const timers = new Map(), elements = new Map(), events = new Map(), documentEvents = new Map(), sockets = [];
     function element(key) {
@@ -78,7 +78,7 @@ function harness() {
             return [];
         },
             addEventListener: (name, fn) => documentEvents.set(name, fn)},
-        window: {addEventListener: (name, fn) => events.set(name, fn), dispatchEvent() {}},
+        window: {addEventListener: (name, fn) => events.set(name, fn), dispatchEvent() {}, ...modules},
         CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
         navigator: {userAgent: "offline-test"},
         location: {hash: "#token=offline-test", pathname: "/", protocol: "http:", host: "offline.invalid"},
@@ -624,6 +624,10 @@ async function main() {
         assert.equal(h.element("start-planner").disabled, false);
         assert.equal(h.element("stop-planner").disabled, true);
         assert.equal(h.element("start-action").disabled, false);
+        planner("READY", {detail: "操作者结束了本轮"});
+        assert.equal(h.element("planner-detail").textContent, "操作者结束了本轮", "a run that ended by itself tells why");
+        assert.equal(h.element("action-state").textContent, "就绪");
+        assert.equal(h.element("start-action").disabled, false);
 
         // An offline planner takes a text argument.
         h.element("planner").value = "writer"; h.element("planner").onchange();
@@ -671,6 +675,69 @@ async function main() {
         socket.receive({v: 1, event: "catalog", data: {...catalog, policies: [{...tracker, auto_planner: "writer"}]}});
         assert.equal(h.element("planner").value, "writer");
     }
-    console.log("Web connection regressions passed: latency, stale status, retry/backoff, foreground, manual disconnect, auth, no command replay, catalog refresh and planners");
+    {
+        // An action carried out by a planner is started and cancelled like the others and shows
+        // the planner's phase, because it has no action phases of its own.
+        let scripted;
+        const h = harness({OperatorForum: {mount: () => (allowed, state) => { scripted = state.actions; }}});
+        const socket = await h.ready();
+        h.status({owns_control: true});
+        const still = {vx: 0, vy: 0, wz: 0};
+        const planners = [["follow", "全身跟随"], ["walker", "行走规划"]].map(([name, display_name]) =>
+            ({name, display_name, category: "realtime", minimum: still, maximum: still}));
+        socket.receive({v: 1, event: "catalog", data: {...catalog, policies: [{...catalog.policies[0], planners,
+            auto_planner: "", actions: [{key: "stand", display_name: "平稳站立"},
+                {key: "teleop", display_name: "遥操", planner: "follow"}]}]}});
+        const planner = (phase, extra = {}, fields = {}) => h.status({owns_control: true,
+            planner: {name: "follow", phase, progress: 0, plan_count: 0, plan_rate_hz: 0, last_plan_ms: 0,
+                reference_remaining_s: 0, detail: "", ...extra}, ...fields});
+        const sent = op => socket.sent.filter(r => r.op === op);
+        const shown = () => [h.element("action-state").textContent, h.element("action-state").dataset.phase];
+        planner("IDLE", {name: ""});
+        assert.deepEqual([...scripted], ["stand"], "scripted speech plays motion files only");
+        assert.deepEqual(shown(), ["就绪", "IDLE"]);
+        assert.equal(h.element("start-action").disabled, false);
+        assert.equal(h.element("cancel-action").disabled, true);
+
+        h.element("action").value = "teleop";
+        h.push(); await h.advance(50);
+        assert(h.run("motion.value.vx") > 0);
+        h.element("start-action").onclick();
+        assert.equal(h.run("motion.value.vx"), 0, "it clears the held speed like starting the planner does");
+        assert.deepEqual(sent("interaction").at(-1).args, {action: "teleop"});
+        assert.equal(sent("planner").length, 0, "the service maps the action to its planner");
+
+        for (const [phase, label] of [["WARMING", "预热中"], ["RUNNING", "运行中"], ["STOPPING", "停止中"]]) {
+            planner(phase);
+            assert.deepEqual(shown(), [`遥操 · ${label}`, phase]);
+            assert.equal(h.element("progress").value, 0);
+            assert.equal(h.element("progress-label").textContent, "", "a continuous reference has no progress");
+            assert.equal(h.element("start-action").disabled, true);
+            assert.equal(h.element("cancel-action").disabled, false);
+        }
+        planner("LOADING", {progress: 0.4});
+        assert.equal(h.element("progress").value, 0.4);
+        assert.equal(h.element("progress-label").textContent, "40%");
+        planner("RUNNING", {}, {owns_control: false});
+        assert.deepEqual(shown(), ["遥操 · 运行中", "RUNNING"], "spectators see it");
+        assert.equal(h.element("cancel-action").disabled, true, "but cannot stop it");
+        planner("RUNNING", {}, {request: {phase: "accepted"}});
+        assert.equal(h.element("cancel-action").disabled, true, "a pending request locks the button");
+        planner("RUNNING");
+        h.element("cancel-action").onclick();
+        assert.deepEqual(sent("cancel").at(-1).args, {});
+
+        planner("FAILED", {detail: "no action chunk arrived"});
+        assert.deepEqual(shown(), ["遥操 · 失败", "FAILED"]);
+        assert.equal(h.element("start-action").disabled, false, "a failure does not block a new start");
+        assert.equal(h.element("cancel-action").disabled, false, "and can be cleared");
+        planner("FAILED", {}, {interaction: {phase: "PLAYING", progress: 0.25}});
+        assert.deepEqual(shown(), ["播放", "PLAYING"], "a playing action comes first");
+        assert.equal(h.element("progress-label").textContent, "25%");
+        planner("RUNNING", {name: "walker"});
+        assert.deepEqual(shown(), ["就绪", "IDLE"], "other planners do not show as an action");
+        assert.equal(h.element("cancel-action").disabled, true);
+    }
+    console.log("Web connection regressions passed: latency, stale status, retry/backoff, foreground, manual disconnect, auth, no command replay, catalog refresh, planners and their actions");
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

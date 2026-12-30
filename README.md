@@ -886,6 +886,9 @@ rl_policy:
           future_step: 5
 ```
 
+动作也可以不给 `file`，改用 `planner: <规划器名>` 交给规划器执行，规则见
+[由规划器执行的动作](src/behavior_manager/motion_planner/README.md#由规划器执行的动作)。
+
 策略若配置
 `zero_target_pos`，ZERO 阶段先过渡到参考动作起始姿态。非循环动作播放完成后
 保持末帧，状态切换仍由 HMI/control 负责。

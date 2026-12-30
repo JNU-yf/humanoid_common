@@ -197,6 +197,15 @@ std::string PlannerDisplayName(const UiState &state, const std::string &name) {
     }
     return name;
 }
+// The listed action that the shown planner carries out, if any.
+const operator_service::Action *ShownPlannerAction(const UiState &state) {
+    const auto *actions = ActiveInteractionActions(state);
+    if (!actions || !PlannerShown(state)) return nullptr;
+    const auto it = std::find_if(actions->begin(), actions->end(), [&](const auto &action) {
+        return !action.planner.empty() && action.planner == state.status.planner.name;
+    });
+    return it == actions->end() ? nullptr : &*it;
+}
 bool PlannerPreparing(const operator_service::PlannerState &planner) {
     return planner.phase == "LOADING" || planner.phase == "WARMING" || planner.phase == "GENERATING";
 }
@@ -570,6 +579,8 @@ void RenderInteractionSelectPage(const UiState &state) {
     const int cursor = count == 0 ? 0 : std::clamp(state.interaction_cursor_idx, 0, count - 1);
     const int first = std::clamp(cursor - kVisibleRows / 2, 0, std::max(0, count - kVisibleRows));
     const int shown = InteractionVisibleRows(state);
+    const auto *planner_action = ShownPlannerAction(state);
+    const std::string current_key = planner_action ? planner_action->key : state.status.interaction_action;
     DrawBox(4, layout.left, layout.width, shown + 3);
     MoveTo(5, layout.content_left);
     SetDim();
@@ -591,9 +602,9 @@ void RenderInteractionSelectPage(const UiState &state) {
                 SetBold();
             }
             const auto &action = (*actions)[index];
-            const bool current_action = state.status.interaction_action == action.key;
+            const bool current_action = current_key == action.key;
             if (current_action) {
-                printf("%s ", state.status.interaction_phase == "FINISHED" ? "✓" : "▶");
+                printf("%s ", !planner_action && state.status.interaction_phase == "FINISHED" ? "✓" : "▶");
             } else {
                 printf("  ");
             }
@@ -605,14 +616,15 @@ void RenderInteractionSelectPage(const UiState &state) {
     const int operation_row = 4 + shown + 3;
     DrawBox(operation_row, layout.left, layout.width, 7);
     MoveTo(operation_row + 1, layout.content_left);
-    const std::string current_action = InteractionDisplayName(state, state.status.interaction_action);
-    printf("当前: %s", state.status.interaction_action.empty() ? "尚未播放"
-        : Fit(current_action, layout.width - 25).c_str());
+    printf("当前: %s", current_key.empty() ? "尚未播放"
+        : Fit(InteractionDisplayName(state, current_key), layout.width - 25).c_str());
     printf("   ·   ");
-    SetFg(InteractionColor(state.status.interaction_phase));
+    const auto color = planner_action ? PlannerColor(state.status.planner.phase)
+        : InteractionColor(state.status.interaction_phase);
+    SetFg(color);
     SetBold();
-    printf("%s",
-        state.status.interaction_phase == "FINISHED" ? "✓ 已完成"
+    printf("%s", planner_action ? PlannerPhaseName(state.status.planner.phase)
+        : state.status.interaction_phase == "FINISHED" ? "✓ 已完成"
             : InteractionPhaseName(state.status.interaction_phase));
     ResetAttr();
     MoveTo(operation_row + 2, layout.content_left);
@@ -620,11 +632,17 @@ void RenderInteractionSelectPage(const UiState &state) {
     MoveTo(operation_row + 3, layout.content_left);
     printf("↑/↓ 或 j/k 移动    Enter 播放    C 取消    Esc/A 返回");
     MoveTo(operation_row + 4, layout.content_left);
-    SetFg(InteractionColor(state.status.interaction_phase));
-    if (InteractionIsBusy(state.status.interaction_phase)) {
+    SetFg(color);
+    if (planner_action && state.status.planner.phase == "FAILED") {
+        printf("失败: %s", Fit(state.status.planner.detail, layout.width - 12).c_str());
+    } else if (planner_action) {
+        printf("由规划器执行；按 C 停止并回到待命后可以播放其他动作");
+    } else if (InteractionIsBusy(state.status.interaction_phase)) {
         printf("执行中；可浏览其他动作，完成后按 Enter 播放下一项");
     } else if (state.status.interaction_phase == "FINISHED") {
         printf("动作已完成，可以直接选择并播放下一项");
+    } else if (state.status.planner.phase == "READY" && !state.status.planner.detail.empty()) {
+        printf("%s", Fit(state.status.planner.detail, layout.width - 4).c_str());
     } else {
         printf("%s", state.status.trajectory_enabled ? "动作" : "动作由当前 RL 策略及其适配器执行");
     }
