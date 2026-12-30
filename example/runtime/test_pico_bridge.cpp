@@ -757,6 +757,10 @@ void ConfigTest() {
     const std::string valid = Configuration(file.path);
     ExpectFailure([&] { load(valid, {"--sdk"}); }, "--sdk");
     ExpectFailure([&] { load(valid, {"--unknown"}); }, "--unknown");
+    ExpectFailure([&] { load(valid, {"--peer", "127.0.0.1"}); }, "--peer");
+    ExpectFailure([&] { load(valid, {"--listen", "0.0.0.0"}); }, "IPv4");
+    ExpectFailure([&] { load(valid, {"--listen", "127.0.0.1", "--sdk", "x"}); }, "--listen");
+    ExpectFailure([&] { load(valid, {"--listen", "127.0.0.1", "--replay", "x"}); }, "--listen");
     ExpectFailure([&] { load(valid, {"--sdk", "/nonexistent/sdk.so"}); }, "/nonexistent/sdk.so");
     ExpectFailure([&] { load(valid, {"--replay", "/nonexistent"}); }, "/nonexistent");
 }

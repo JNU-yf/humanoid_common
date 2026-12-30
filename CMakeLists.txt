@@ -553,6 +553,7 @@ if(HUMANOID_ENABLE_BRAIN)
         src/brain_service/pico/pico_bridge.cpp
         src/brain_service/pico/pico_input.cpp
         src/brain_service/pico/pico_sdk.cpp
+        src/brain_service/pico/pico_tcp.cpp
         src/brain_service/pico/pico_trace.cpp
         src/brain_service/pico/smpl_skeleton.cpp
         src/brain_service/pico/stride_assist.cpp)

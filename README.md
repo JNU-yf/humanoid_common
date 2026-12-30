@@ -715,7 +715,8 @@ vla_runtime <config.yaml> --replay chunks.npz --replay-latency 400   # 回放记
 构建由 `HUMANOID_ENABLE_BRAIN` 控制，不依赖感知模块。
 
 ```text
-PICO 头显 ── 全身追踪、手柄 ──► XRoboToolkit 服务 ── 厂商 SDK ──► pico_runtime
+PICO 头显 ─┬─ TCP 63901（--listen，限仿真）─────────┐
+           └─ XRoboToolkit 服务 ─ 厂商 SDK（默认）─┴──► pico_runtime
                                                                   │  ▲
                                                      人体姿态窗口 │  │ 机器人状态
                                                                   ▼  │
@@ -771,12 +772,19 @@ motion_planners:
 加一个[由规划器执行的动作](src/behavior_manager/motion_planner/README.md#由规划器执行的动作)。
 
 ```bash
-pico_runtime <config.yaml>                                   # 连接头显
+pico_runtime <config.yaml>                                   # 连接厂商服务
+pico_runtime <config.yaml> --listen LOCAL_IP --peer PICO_IP  # 直接接收一台头显，仅仿真
 pico_runtime <config.yaml> --trace session.jsonl             # 同时录制收到的帧和发布的窗口
 pico_runtime <config.yaml> --replay session.jsonl            # 不连头显，回放录制
 ```
 
-- `--sdk` 和 `--device` 覆盖 YAML 中的同名配置。
+- `--listen` 指定运行此进程的 PC 或 K3 的本机 IPv4，填入头显应用的 PC 主机 IP。
+  直连接收端随 `pico_bridge` 编入 `pico_runtime`，无需额外动态库、Qt 或 gRPC。
+  使用 TCP 63901，不接受通配地址。请先关闭占用该端口的厂商服务。直连只向仿真时钟发布。
+- `--peer` 可限制直连来源 IPv4，建议填写头显地址。省略则允许任意来源连接。
+  IP 和序列号仅作筛选，协议没有认证或加密，只在可信网络使用。
+  直连一次只允许一台头显，断开后可重连。不能与 `--replay`、`--sdk` 或 YAML 的 `sdk_library` 同用。
+- `--sdk` 和 `--device` 覆盖 YAML 中的 SDK 路径和设备序列号。`--device` 也适用于直连。
 - 厂商的 PXREA SDK 在运行时加载，编译和回放都不需要它。SDK 随 XRoboToolkit 安装，
   受厂商条款约束，本仓库不分发。服务同一时间只接受一个订阅程序。
 - 四个键按一下即生效，松开后不会自动恢复，重新启动规划器才继续跟踪。启动时四个键仍按着，本轮会立即结束。

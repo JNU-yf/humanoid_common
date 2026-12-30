@@ -20,6 +20,7 @@
 #include "motion_planner/reference/smpl_window.h"
 #include "body_tracker.h"
 #include "pico_sdk.h"
+#include "pico_tcp.h"
 #include "runtime_logger.h"
 
 namespace pico_runtime {
@@ -87,7 +88,7 @@ struct PicoSource final : brain_runtime::Source {
         answered = robot.sequence;
         const int64_t now = MonotonicNs();
         if (config.simulation_only && robot.clock != "sim") {
-            Remind(refused_at, now, Level::kWarning, "录制和未经验证的手柄数据只用于仿真，不向实机发布");
+            Remind(refused_at, now, Level::kWarning, "当前头显输入模式只用于仿真，不向实机发布");
             return std::nullopt;
         }
         // Releasing the buttons does not resume: only Reset(), i.e. a new run, clears the stop.
@@ -172,12 +173,15 @@ struct PicoSource final : brain_runtime::Source {
 
 brain_runtime::Setup Open(const robot_base::YamlFile &yaml, const brain_runtime::Options &options) {
     PicoConfig config = PicoConfig::FromYaml(yaml);
+    std::string listen;
+    std::string peer;
     std::string replay;
     std::string trace;
     bool legacy_controllers = false;
     for (std::size_t i = 0; i < options.size(); ++i) {
         const std::string &option = options[i];
-        std::string *value = option == "--sdk" ? &config.sdk_library : option == "--device" ? &config.device :
+        std::string *value = option == "--listen" ? &listen : option == "--peer" ? &peer :
+            option == "--sdk" ? &config.sdk_library : option == "--device" ? &config.device :
             option == "--replay" ? &replay : option == "--trace" ? &trace : nullptr;
         if (value && i + 1 < options.size() && !options[i + 1].empty()) {
             *value = options[++i];
@@ -187,16 +191,27 @@ brain_runtime::Setup Open(const robot_base::YamlFile &yaml, const brain_runtime:
             throw std::runtime_error("unexpected option: " + option);
         }
     }
-    config.simulation_only = legacy_controllers || !replay.empty();
-    auto input = replay.empty() ?
-        OpenHeadset(config.sdk_library, config.device, legacy_controllers) : OpenRecording(replay);
+    if (!peer.empty() && listen.empty()) Invalid("--peer", "须配合 --listen 使用");
+    if (!listen.empty() && (!config.sdk_library.empty() || !replay.empty())) {
+        Invalid("--listen", "不能与 --sdk、sdk_library 或 --replay 同时使用");
+    }
+    config.simulation_only = legacy_controllers || !replay.empty() || !listen.empty();
+    std::unique_ptr<BodyInput> input;
+    if (!listen.empty()) {
+        input = OpenTcpHeadset(listen, peer, config.device, legacy_controllers);
+    } else if (!replay.empty()) {
+        input = OpenRecording(replay);
+    } else {
+        input = OpenHeadset(config.sdk_library, config.device, legacy_controllers);
+    }
     auto writer = trace.empty() ? nullptr : std::make_unique<TraceWriter>(trace);
     return MakeSource(std::move(config), std::move(input), std::move(writer));
 }
 
 const bool registered = [] {
     brain_runtime::RegisterSource("pico", Open,
-        "[--legacy-controller-sim] [--sdk FILE] [--device SERIAL] [--replay FILE.jsonl] [--trace FILE.jsonl]");
+        "[--listen IPv4 [--peer IPv4] | --sdk FILE | --replay FILE.jsonl] "
+        "[--legacy-controller-sim] [--device SERIAL] [--trace FILE.jsonl]");
     return true;
 }();
 

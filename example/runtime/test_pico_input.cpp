@@ -3,10 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * @file test_pico_input.cpp
- * @brief 验证头显数据包的解析、设备选择和 SDK 的加载与回调
+ * @brief 验证头显数据包的解析、设备选择和 TCP 直连与 SDK 回调
  */
 
+#include <arpa/inet.h>
 #include <dlfcn.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <thread>
 
 #include <cmath>
 #include <cstring>
@@ -19,6 +26,7 @@
 
 #include "pico_input.h"
 #include "pico_sdk.h"
+#include "pico_tcp.h"
 #include "pxrea_sdk.h"
 
 namespace {
@@ -215,6 +223,100 @@ void DeviceTest() {
     Require(chosen.State(200) == InputState::DEVICE_MISSING, "lost device still selected");
 }
 
+std::string Wire(uint8_t command, const std::string &text) {
+    std::string packet(1, '?');  // 0x3f
+    packet.push_back(static_cast<char>(command));
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        packet.push_back(static_cast<char>(text.size() >> shift));
+    }
+    return packet + text + std::string(8, 0) + static_cast<char>(0xa5);
+}
+
+class Client {
+public:
+    Client() {
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = htons(63901);
+        Require(connect(fd_, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0, "connect failed");
+    }
+    ~Client() { close(fd_); }
+    void Send(const std::string &bytes) {
+        std::size_t offset = 0;
+        while (offset < bytes.size()) {
+            const auto n = send(fd_, bytes.data() + offset, bytes.size() - offset, MSG_NOSIGNAL);
+            Require(n > 0, "send failed");
+            offset += n;
+        }
+    }
+    void ExpectClosed() {
+        pollfd pfd{fd_, POLLIN, 0};
+        char byte;
+        Require(poll(&pfd, 1, 2000) > 0 && recv(fd_, &byte, 1, 0) <= 0, "connection not closed");
+    }
+
+private:
+    const int fd_ = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+};
+
+void TcpTest() {
+    using pico_runtime::MonotonicNs;
+    using pico_runtime::OpenTcpHeadset;
+    {
+        auto blocked = OpenTcpHeadset("127.0.0.1", "127.0.0.2", "", false);
+        Client().ExpectClosed();
+    }
+    auto input = OpenTcpHeadset("127.0.0.1", "127.0.0.1", "PA7", false);
+    const auto wait = [&](InputState expected) {
+        for (int i = 0; i < 1000; ++i) {
+            if (input->State(MonotonicNs()) == expected) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        throw std::runtime_error("unexpected TCP state");
+    };
+    const std::string hello = Wire(0x19, "PA7|-1");
+    {
+        Client other;
+        other.Send(Wire(0x19, "PA8|-1"));
+        other.ExpectClosed();
+    }
+    {
+        Client client;
+        client.Send(hello.substr(0, 2));
+        client.Send(hello.substr(2) + Wire(0x6c, "PA7|1|2") + Wire(0x23, "PA7"));
+        wait(InputState::NO_PACKET);
+        Client().ExpectClosed();
+        const json wrapped = {{"functionName", "Tracking"}, {"value", Pressed(TrackingPacket()).dump()}};
+        client.Send(Wire(0x6d, wrapped.dump()));
+        wait(InputState::TRACKING);
+        const auto frames = input->Take(MonotonicNs());
+        Require(frames.size() == 1 && frames.front().packet_ns == 1000 && input->StopPressed(),
+            "TCP tracking or stop was lost");
+        json lost = TrackingPacket();
+        lost["Head"] = nullptr;
+        client.Send(Wire(0x6d, lost.dump()));
+        wait(InputState::HEAD_LOST);
+        std::string malformed = Wire(0x6d, "bad");
+        malformed.back() = 0;
+        client.Send(malformed);
+        client.ExpectClosed();
+    }
+    wait(InputState::DEVICE_MISSING);
+    {
+        Client oversized;
+        oversized.Send(hello + Wire(0x6d, std::string(16352, 'x')).substr(0, 6));
+        oversized.ExpectClosed();
+    }
+    Client reconnect;
+    reconnect.Send(hello + Wire(0x6d, TrackingPacket().dump()));
+    wait(InputState::TRACKING);
+    Require(input->Take(MonotonicNs()).size() == 1, "expected one fresh frame after reconnect");
+    reconnect.Send(hello.substr(0, 3));
+    input.reset();  // A partial packet must not block shutdown.
+    reconnect.ExpectClosed();
+}
+
 void SdkTest() {
     const std::string library = FAKE_PXREA_SDK;
     ExpectFailure([] { pico_runtime::OpenHeadset("/nonexistent/sdk.so", "", false); }, "--sdk");
@@ -261,5 +363,6 @@ int main() {
     PacketTest();
     DeviceTest();
     SdkTest();
+    TcpTest();
     return 0;
 }

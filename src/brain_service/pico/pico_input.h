@@ -92,7 +92,7 @@ public:
     virtual bool Finished() const { return false; }
 };
 
-/** @brief 头显输入。事件来自 SDK 的线程，帧由推理线程取走 */
+/** @brief 头显输入。事件来自 SDK 或直连接收线程，帧由推理线程取走 */
 class DeviceInput : public BodyInput {
 public:
     /** @param device 头显序列号；留空时使用唯一连接的一台 */
