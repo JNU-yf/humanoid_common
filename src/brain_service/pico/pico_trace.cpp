@@ -104,14 +104,19 @@ public:
     // Back to the start of the run that was interrupted, or on to the next one if it was played to its end.
     void Restart() override {
         next_ = std::min(next_, frames_.size() - 1);
-        while (next_ > 0 && frames_[next_].received_ns - frames_[next_ - 1].received_ns < kRunGapNs) --next_;
+        while (!StartsRun(next_)) --next_;
         shift_ns_.reset();
     }
 
+    // Stops at the end of the run: a planner that waits longer than the pause must not go on with the next one.
     std::vector<BodyFrame> Take(int64_t now_ns) override {
-        if (!shift_ns_) shift_ns_ = now_ns - frames_[next_].received_ns;
+        if (!shift_ns_) {
+            shift_ns_ = now_ns - frames_[next_].received_ns;
+            end_ = next_ + 1;
+            while (end_ < frames_.size() && !StartsRun(end_)) ++end_;
+        }
         std::vector<BodyFrame> taken;
-        for (; next_ < frames_.size() && frames_[next_].received_ns + *shift_ns_ <= now_ns; ++next_) {
+        for (; next_ < end_ && frames_[next_].received_ns + *shift_ns_ <= now_ns; ++next_) {
             taken.push_back(frames_[next_]);
             taken.back().received_ns += *shift_ns_;
         }
@@ -126,8 +131,13 @@ public:
     bool Finished() const override { return next_ == frames_.size(); }
 
 private:
+    bool StartsRun(std::size_t frame) const {
+        return frame == 0 || frames_[frame].received_ns - frames_[frame - 1].received_ns >= kRunGapNs;
+    }
+
     const std::vector<BodyFrame> frames_;
     std::size_t next_ = 0;
+    std::size_t end_ = 0;              // First frame after the run that is played.
     std::optional<int64_t> shift_ns_;  // From the recorded clock to the one of this run.
 };
 

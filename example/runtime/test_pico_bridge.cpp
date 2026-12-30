@@ -371,12 +371,13 @@ void RecordingTest() {
     ExpectFailure([] { pico_runtime::OpenRecording("/nonexistent"); }, "/nonexistent");
 }
 
-void RecordedRunsTest() {
+// A pause that the planner would survive separates two runs as well.
+void RecordedRunsTest(int64_t pause_ms) {
     const TempFile file(".jsonl");
     {
         pico_runtime::TraceWriter trace(file.path);
         for (int i = 0; i < 30; ++i) {
-            const int64_t pause = i < 20 ? 0 : 5000 * kMs;
+            const int64_t pause = i < 20 ? 0 : pause_ms * kMs;
             trace.Write(Frame(1000 * kMs + pause + i * kFrameNs, Person(), 0));
         }
     }
@@ -396,8 +397,12 @@ void RecordedRunsTest() {
     };
     const int64_t first = play(8);
     Require(play(20) == first, "an interrupted run is not repeated");
+    for (const int64_t end = now + 6000 * kMs; now < end; now += kMs) {
+        Require(recording->Take(now).empty(), "the second run is played without a new start");
+    }
+    Require(recording->State(now) == InputState::STALE && !recording->Finished(), "the end of a run is not visible");
     const int64_t second = play(4);
-    Require(second > first + 5000 * kMs && !recording->Finished(), "the second run is not played after the first");
+    Require(second > first + pause_ms * kMs && !recording->Finished(), "the second run is not played after the first");
     Require(play(10) == second && recording->Finished(), "the last run does not end the recording");
 }
 
@@ -847,7 +852,8 @@ int main() {
     ResamplingTest();
     StrideTest();
     RecordingTest();
-    RecordedRunsTest();
+    RecordedRunsTest(5000);
+    RecordedRunsTest(220);
     WriteFailureTest();
     SourceTest();
     ReminderTest();
