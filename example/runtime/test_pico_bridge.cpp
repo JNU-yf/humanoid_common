@@ -110,14 +110,19 @@ public:
         return text;
     }
 
-    // The log is written in the background.
-    bool WaitFor(const std::string &expected) const {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (Text().find(expected) == std::string::npos) {
-            if (std::chrono::steady_clock::now() > deadline) return false;
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    // Repeats the action until the log shows the message. The log is written in the background, and the logger
+    // drops a message rather than wait for its queue.
+    template <class F>
+    bool Shows(const std::string &expected, F action) const {
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            action();
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            while (std::chrono::steady_clock::now() < deadline) {
+                if (Text().find(expected) != std::string::npos) return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
         }
-        return true;
+        return false;
     }
 
 private:
@@ -415,16 +420,22 @@ void WriteFailureTest() {
     const rlimit limit{64 * 1024, unlimited.rlim_max};
     const auto handler = std::signal(SIGXFSZ, SIG_IGN);
     Require(setrlimit(RLIMIT_FSIZE, &limit) == 0, "limit for the file size not set");
-    bool reported = false;
-    {
-        pico_runtime::TraceWriter trace(file.path);
-        for (int i = 0; i < 100; ++i) trace.Write(Frame(i * kFrameNs, Person()));
-        reported = log.WaitFor("录制写入失败");
-    }
+    std::optional<pico_runtime::TraceWriter> trace;
+    const auto record = [&] {
+        trace.reset();
+        std::remove(file.path.c_str());
+        trace.emplace(file.path);
+        for (int i = 0; i < 100; ++i) trace->Write(Frame(i * kFrameNs, Person()));
+    };
+    const bool reported = log.Shows("录制写入失败", record);
+    const bool incomplete = log.Shows("录制文件不完整", [&] {
+        if (!trace) record();
+        trace.reset();
+    });
     setrlimit(RLIMIT_FSIZE, &unlimited);
     std::signal(SIGXFSZ, handler);
     Require(reported, "a failed write is not reported while recording");
-    Require(log.WaitFor("录制文件不完整"), "an incomplete file is not reported");
+    Require(incomplete, "an incomplete file is not reported");
 }
 
 class FakeInput : public pico_runtime::BodyInput {
@@ -505,11 +516,13 @@ void ReminderTest() {
         ++history.back().sequence;
         return setup.source->Predict(history);
     };
-    setup.source->Reset();
-    Require(!predict(), "window published without a frame");
-    input.Show(Person(false));
-    Require(!predict(), "window published for a sitting operator");
-    Require(log.WaitFor("盆骨高度 0.56") && log.Text().find("腿长不合理") == std::string::npos,
+    const bool described = log.Shows("盆骨高度 0.56", [&] {
+        setup.source->Reset();
+        Require(!predict(), "window published without a frame");
+        input.Show(Person(false));
+        Require(!predict(), "window published for a sitting operator");
+    });
+    Require(described && log.Text().find("腿长不合理") == std::string::npos,
         "the reminder does not describe the operator: " + log.Text());
 }
 
@@ -526,15 +539,17 @@ void FrozenBodyTest() {
             ++history.back().sequence;
             return setup.source->Predict(history);
         };
-        setup.source->Reset();
-        if (following) {
-            input.Show(Person());
-            Require(predict().has_value(), "no window for a standing operator");
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));
-        }
-        input.Show(Person(), 0, true);
-        Require(!predict(), "window published from a frozen body");
-        Require(log.WaitFor("身体数据停止更新") && log.Text().find("请站直") == std::string::npos,
+        const bool reported = log.Shows("身体数据停止更新", [&] {
+            setup.source->Reset();
+            if (following) {
+                input.Show(Person());
+                Require(predict().has_value(), "no window for a standing operator");
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            }
+            input.Show(Person(), 0, true);
+            Require(!predict(), "window published from a frozen body");
+        });
+        Require(reported && log.Text().find("请站直") == std::string::npos,
             "the frozen body is not reported: " + log.Text());
     }
 }
@@ -581,17 +596,20 @@ void StopTest() {
             const auto prediction = setup.source->Predict(history);
             return prediction && prediction->finish_reason.empty() && !prediction->reference.Empty();
         };
-        setup.source->Reset();
-        Require(!following || follows(), "no window for a standing operator");
-        input.stop = true;
-        for (int state = 0; state < 3; ++state) {  // Every state, because a single message can be lost.
-            input.Show(Person());
-            ++history.back().sequence;
-            const auto prediction = setup.source->Predict(history);
-            Require(prediction && prediction->reference.Empty() &&
-                prediction->finish_reason.find("A+B+X+Y") != std::string::npos, "the four buttons did not end the run");
-        }
-        Require(log.WaitFor("A+B+X+Y"), "the stop is not reported: " + log.Text());
+        const bool reported = log.Shows("A+B+X+Y", [&] {
+            setup.source->Reset();
+            Require(!following || follows(), "no window for a standing operator");
+            input.stop = true;
+            for (int state = 0; state < 3; ++state) {  // Every state, because a single message can be lost.
+                input.Show(Person());
+                ++history.back().sequence;
+                const auto prediction = setup.source->Predict(history);
+                Require(prediction && prediction->reference.Empty() &&
+                    prediction->finish_reason.find("A+B+X+Y") != std::string::npos,
+                    "the four buttons did not end the run");
+            }
+        });
+        Require(reported, "the stop is not reported: " + log.Text());
         setup.source->Reset();
         Require(follows(), "a new run does not follow the operator");
     }
