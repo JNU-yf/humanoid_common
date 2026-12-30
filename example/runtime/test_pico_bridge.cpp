@@ -628,8 +628,8 @@ void LostInputTest() {
     Require(predict(InputState::TRACKING).has_value(), "no window for a standing operator");
     for (const InputState lost : {InputState::NO_SERVER, InputState::NO_DEVICE, InputState::SEVERAL_DEVICES,
             InputState::DEVICE_MISSING, InputState::NO_PACKET, InputState::BAD_PACKET, InputState::WRONG_MODE,
-            InputState::UNFOCUSED, InputState::CONTROLLER_UNVERIFIED, InputState::CONTROLLER_LOST,
-            InputState::HEAD_LOST, InputState::BODY_LOST, InputState::STALE}) {
+            InputState::UNFOCUSED, InputState::CONTROLLER_LOST, InputState::HEAD_LOST, InputState::BODY_LOST,
+            InputState::STALE}) {
         Require(!predict(lost), std::string("window published despite: ") + pico_runtime::Describe(lost));
         Require(predict(InputState::TRACKING).has_value(), "the robot does not follow again after a short loss");
     }

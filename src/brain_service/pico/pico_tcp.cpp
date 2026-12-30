@@ -74,8 +74,8 @@ struct Socket {
 
 class TcpHeadset final : public DeviceInput {
 public:
-    TcpHeadset(const std::string &ip, const std::string &peer, const std::string &device, bool legacy)
-        : DeviceInput(device, legacy), peer_(peer.empty() ? in_addr{} : Address(peer)), requested_(device), ip_(ip) {
+    TcpHeadset(const std::string &ip, const std::string &peer, const std::string &device)
+        : DeviceInput(device), peer_(peer.empty() ? in_addr{} : Address(peer)), requested_(device), ip_(ip) {
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr = Address(ip);
@@ -221,8 +221,8 @@ private:
 }  // namespace
 
 std::unique_ptr<BodyInput> OpenTcpHeadset(const std::string &address, const std::string &peer,
-        const std::string &device, bool legacy_controllers) {
-    return std::make_unique<TcpHeadset>(address, peer, device, legacy_controllers);
+        const std::string &device) {
+    return std::make_unique<TcpHeadset>(address, peer, device);
 }
 
 }  // namespace pico_runtime

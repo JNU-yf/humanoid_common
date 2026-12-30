@@ -32,7 +32,7 @@ struct Pose {
     Eigen::Quaterniond orientation = Eigen::Quaterniond::Identity();
 };
 
-/** @brief 一次有效上报：头部、两个手柄和 24 个身体关节都在追踪中 */
+/** @brief 一次有效上报：头部、两个手柄和 24 个身体关节都有位姿，头显也没有报告追踪丢失 */
 struct BodyFrame {
     int64_t packet_ns = 0;    ///< 上报时刻，头显时钟
     int64_t body_ns = 0;      ///< 身体姿态的时刻，头显时钟
@@ -53,7 +53,6 @@ enum class InputState : uint8_t {
     BAD_PACKET,
     WRONG_MODE,
     UNFOCUSED,
-    CONTROLLER_UNVERIFIED,
     CONTROLLER_LOST,
     HEAD_LOST,
     BODY_LOST,
@@ -69,11 +68,8 @@ struct Packet {
     BodyFrame frame;  ///< 仅在 state 为 TRACKING 时有效；不含接收时刻和连接序号
 };
 
-/**
- * @brief 解析一条 Tracking 上报
- * @param legacy_controllers 接受没有追踪状态字段的手柄数据（旧版头显应用），仅供仿真
- */
-Packet ParsePacket(std::string_view text, bool legacy_controllers);
+/** @brief 解析一条 Tracking 上报 */
+Packet ParsePacket(std::string_view text);
 
 /** @brief 本机单调时钟 (ns) */
 int64_t MonotonicNs();
@@ -98,7 +94,7 @@ public:
 class DeviceInput : public BodyInput {
 public:
     /** @param device 头显序列号；留空时使用唯一连接的一台 */
-    DeviceInput(std::string device, bool legacy_controllers);
+    explicit DeviceInput(std::string device);
 
     void SetServer(bool connected);
     void SetDevice(const std::string &id, bool present);
@@ -114,7 +110,6 @@ private:
     void Select();
 
     const std::string requested_;
-    const bool legacy_controllers_;
     mutable std::mutex mutex_;
     bool server_ = false;
     std::set<std::string> devices_;

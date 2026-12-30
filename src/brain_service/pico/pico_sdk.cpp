@@ -152,8 +152,8 @@ private:
 
 class Headset final : public DeviceInput {
 public:
-    Headset(const std::string &library, std::string device, bool legacy_controllers)
-        : DeviceInput(std::move(device), legacy_controllers), connection_(library, *this) {}
+    Headset(const std::string &library, std::string device)
+        : DeviceInput(std::move(device)), connection_(library, *this) {}
 
 private:
     SdkConnection connection_;  // Destroyed first, while the input can still take events.
@@ -161,8 +161,8 @@ private:
 
 }  // namespace
 
-std::unique_ptr<BodyInput> OpenHeadset(const std::string &library, std::string device, bool legacy_controllers) {
-    return std::make_unique<Headset>(library, std::move(device), legacy_controllers);
+std::unique_ptr<BodyInput> OpenHeadset(const std::string &library, std::string device) {
+    return std::make_unique<Headset>(library, std::move(device));
 }
 
 }  // namespace pico_runtime

@@ -83,12 +83,11 @@ bool FourButtons(const json *controllers) {
     return true;
 }
 
-InputState ReadController(const json &controller, bool legacy, Pose &pose) {
+InputState ReadController(const json &controller, Pose &pose) {
+    // The released headset applications send neither field. A loss cannot be recognized then.
     const json *tracked = Member(controller, "isTracked");
     const json *flags = Member(controller, "trackingState");
-    if (!tracked && !flags) {
-        if (!legacy) return InputState::CONTROLLER_UNVERIFIED;
-    } else {
+    if (tracked || flags) {
         // Unity's InputTrackingState: bit 0 position, bit 1 rotation.
         const bool valid = tracked && tracked->is_boolean() && tracked->get<bool>() &&
             flags && flags->is_number_integer() && flags->get<int64_t>() >= 0 &&
@@ -131,8 +130,6 @@ const char *Describe(InputState state) {
         case InputState::BAD_PACKET: return "头显数据的格式不符";
         case InputState::WRONG_MODE: return "头显应用没有使用手柄输入";
         case InputState::UNFOCUSED: return "头显应用不在前台";
-        case InputState::CONTROLLER_UNVERIFIED:
-            return "手柄数据没有追踪状态字段（旧版头显应用），仿真中可加 --legacy-controller-sim";
         case InputState::CONTROLLER_LOST: return "手柄追踪丢失";
         case InputState::HEAD_LOST: return "头部追踪丢失";
         case InputState::BODY_LOST: return "全身追踪没有开启或已丢失";
@@ -141,7 +138,7 @@ const char *Describe(InputState state) {
     return "未知状态";
 }
 
-Packet ParsePacket(std::string_view text, bool legacy_controllers) {
+Packet ParsePacket(std::string_view text) {
     Packet packet;
     BodyFrame &frame = packet.frame;
     json root = json::parse(text, nullptr, false);
@@ -172,7 +169,7 @@ Packet ParsePacket(std::string_view text, bool legacy_controllers) {
     for (std::size_t side = 0; side < 2; ++side) {
         const json *controller = controllers ? Member(*controllers, side == 0 ? "left" : "right") : nullptr;
         packet.state = controller ?
-            ReadController(*controller, legacy_controllers, frame.devices[1 + side]) : InputState::CONTROLLER_LOST;
+            ReadController(*controller, frame.devices[1 + side]) : InputState::CONTROLLER_LOST;
         if (packet.state != InputState::TRACKING) return packet;
     }
     if (!ReadHead(Member(root, "Head"), frame.devices[0])) {
@@ -188,8 +185,7 @@ int64_t MonotonicNs() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-DeviceInput::DeviceInput(std::string device, bool legacy_controllers)
-    : requested_(std::move(device)), legacy_controllers_(legacy_controllers) {}
+DeviceInput::DeviceInput(std::string device) : requested_(std::move(device)) {}
 
 void DeviceInput::Select() {
     selected_since_ = ++generation_;
@@ -231,7 +227,7 @@ void DeviceInput::Receive(const std::string &id, std::string_view text, int64_t 
         if (selected_.empty() || id != selected_) return;
         generation = generation_;
     }
-    Packet packet = ParsePacket(text, legacy_controllers_);
+    Packet packet = ParsePacket(text);
     std::lock_guard<std::mutex> lock(mutex_);
     // Concurrent SDK callbacks can finish out of order. Honor a stop across a tracking loss
     // on the same connection, but never accept an event from a previous device selection.

@@ -177,7 +177,6 @@ brain_runtime::Setup Open(const robot_base::YamlFile &yaml, const brain_runtime:
     std::string peer;
     std::string replay;
     std::string trace;
-    bool legacy_controllers = false;
     for (std::size_t i = 0; i < options.size(); ++i) {
         const std::string &option = options[i];
         std::string *value = option == "--listen" ? &listen : option == "--peer" ? &peer :
@@ -185,8 +184,6 @@ brain_runtime::Setup Open(const robot_base::YamlFile &yaml, const brain_runtime:
             option == "--replay" ? &replay : option == "--trace" ? &trace : nullptr;
         if (value && i + 1 < options.size() && !options[i + 1].empty()) {
             *value = options[++i];
-        } else if (option == "--legacy-controller-sim") {
-            legacy_controllers = true;
         } else {
             throw std::runtime_error("unexpected option: " + option);
         }
@@ -195,14 +192,14 @@ brain_runtime::Setup Open(const robot_base::YamlFile &yaml, const brain_runtime:
     if (!listen.empty() && (!config.sdk_library.empty() || !replay.empty())) {
         Invalid("--listen", "不能与 --sdk、sdk_library 或 --replay 同时使用");
     }
-    config.simulation_only = legacy_controllers || !replay.empty() || !listen.empty();
+    config.simulation_only = !replay.empty() || !listen.empty();
     std::unique_ptr<BodyInput> input;
     if (!listen.empty()) {
-        input = OpenTcpHeadset(listen, peer, config.device, legacy_controllers);
+        input = OpenTcpHeadset(listen, peer, config.device);
     } else if (!replay.empty()) {
         input = OpenRecording(replay);
     } else {
-        input = OpenHeadset(config.sdk_library, config.device, legacy_controllers);
+        input = OpenHeadset(config.sdk_library, config.device);
     }
     auto writer = trace.empty() ? nullptr : std::make_unique<TraceWriter>(trace);
     return MakeSource(std::move(config), std::move(input), std::move(writer));
@@ -211,7 +208,7 @@ brain_runtime::Setup Open(const robot_base::YamlFile &yaml, const brain_runtime:
 const bool registered = [] {
     brain_runtime::RegisterSource("pico", Open,
         "[--listen IPv4 [--peer IPv4] | --sdk FILE | --replay FILE.jsonl] "
-        "[--legacy-controller-sim] [--device SERIAL] [--trace FILE.jsonl]");
+        "[--device SERIAL] [--trace FILE.jsonl]");
     return true;
 }();
 

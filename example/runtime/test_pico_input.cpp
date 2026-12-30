@@ -73,7 +73,7 @@ json Pressed(json packet) {
 
 void PacketTest() {
     const json valid = TrackingPacket();
-    const auto packet = ParsePacket(valid.dump(), false);
+    const auto packet = ParsePacket(valid.dump());
     const auto &joint = packet.frame.joints[23];
     Require(packet.state == InputState::TRACKING, "valid packet rejected");
     Require(packet.frame.packet_ns == 1000 && packet.frame.body_ns == 950 && packet.frame.joint_ns[23] == 923,
@@ -86,13 +86,13 @@ void PacketTest() {
 
     const std::vector<json> wrapped = {valid, valid.dump()};
     for (const json &value : wrapped) {
-        Require(ParsePacket(json({{"functionName", "Tracking"}, {"value", value}}).dump(), false).state ==
+        Require(ParsePacket(json({{"functionName", "Tracking"}, {"value", value}}).dump()).state ==
             InputState::TRACKING, "wrapped packet rejected");
-        Require(ParsePacket(json({{"functionName", "Other"}, {"value", value}}).dump(), false).state ==
+        Require(ParsePacket(json({{"functionName", "Other"}, {"value", value}}).dump()).state ==
             InputState::BAD_PACKET, "other function accepted");
     }
     for (const char *text : {"", "null", "[1]", "{\"timeStampNs\":1000", "{\"functionName\":\"Tracking\"}"}) {
-        Require(ParsePacket(text, false).state == InputState::BAD_PACKET, std::string("accepted: ") + text);
+        Require(ParsePacket(text).state == InputState::BAD_PACKET, std::string("accepted: ") + text);
     }
 
     const struct {
@@ -120,7 +120,7 @@ void PacketTest() {
     for (const auto &item : cases) {
         json changed = valid;
         changed[json::json_pointer(item.member)] = item.value;
-        const auto result = ParsePacket(changed.dump(), false);
+        const auto result = ParsePacket(changed.dump());
         Require(result.state == item.expected, item.member + (": " + std::string(Describe(result.state))));
         if (result.state == InputState::TRACKING) {
             Require(result.frame.body_ns == 1000, "the packet time must replace a missing body time");
@@ -128,36 +128,39 @@ void PacketTest() {
         // The buttons still arrive when the packet cannot be followed.
         changed = Pressed(valid);
         changed[json::json_pointer(item.member)] = item.value;
-        Require(!result.stop && ParsePacket(changed.dump(), false).stop == (std::string(item.member) != "/Controller"),
+        Require(!result.stop && ParsePacket(changed.dump()).stop == (std::string(item.member) != "/Controller"),
             item.member + std::string(": the four buttons were misread"));
     }
 
-    const auto stop = ParsePacket(Pressed(valid).dump(), false);
+    const auto stop = ParsePacket(Pressed(valid).dump());
     Require(stop.stop && stop.state == InputState::TRACKING && !packet.stop, "the four buttons were not read");
-    Require(ParsePacket(json({{"functionName", "Tracking"}, {"value", Pressed(valid).dump()}}).dump(), false).stop &&
-        !ParsePacket(json({{"functionName", "Other"}, {"value", Pressed(valid)}}).dump(), false).stop,
+    Require(ParsePacket(json({{"functionName", "Tracking"}, {"value", Pressed(valid).dump()}}).dump()).stop &&
+        !ParsePacket(json({{"functionName", "Other"}, {"value", Pressed(valid)}}).dump()).stop,
         "the four buttons of a wrapped packet were misread");
     for (const char *button : {"left/primaryButton", "left/secondaryButton", "right/primaryButton", "right/secondaryButton"}) {
         const json::json_pointer member(std::string("/Controller/") + button);
         for (const json &value : {json(false), json(nullptr), json(1), json("true")}) {
             json three = Pressed(valid);
             three[member] = value;
-            Require(!ParsePacket(three.dump(), false).stop, button + (" as " + value.dump()) + " counted as pressed");
+            Require(!ParsePacket(three.dump()).stop, button + (" as " + value.dump()) + " counted as pressed");
         }
     }
 
-    json legacy = valid;
-    legacy["Controller"]["left"] = {{"pose", "0,0,0,0,0,0,1"}};
-    Require(ParsePacket(legacy.dump(), false).state == InputState::CONTROLLER_UNVERIFIED &&
-        ParsePacket(legacy.dump(), true).state == InputState::TRACKING, "legacy controllers need the option");
-    legacy["Controller"]["right"]["isTracked"] = false;
-    Require(ParsePacket(legacy.dump(), true).state == InputState::CONTROLLER_LOST,
-        "the legacy option must not hide a lost controller");
+    // The released applications do not report whether a controller is tracked. What is reported still counts.
+    json silent = valid;
+    silent["Controller"]["left"] = silent["Controller"]["right"] = {{"pose", "0,0,0,0,0,0,1"}};
+    const auto followed = ParsePacket(Pressed(silent).dump());
+    Require(followed.state == InputState::TRACKING && followed.stop, "controllers without a tracking state rejected");
+    for (const json &right : {json({{"pose", nullptr}}), json({{"pose", "0,0,0,0,0,0,1"}, {"isTracked", false}}),
+            json({{"pose", "0,0,0,0,0,0,1"}, {"isTracked", true}}), json({{"pose", "0,0,0,0,0,0,1"}, {"trackingState", 3}})}) {
+        silent["Controller"]["right"] = right;
+        Require(ParsePacket(silent.dump()).state == InputState::CONTROLLER_LOST, "accepted: " + right.dump());
+    }
 }
 
 void DeviceTest() {
     const std::string packet = TrackingPacket().dump();
-    pico_runtime::DeviceInput input("", false);
+    pico_runtime::DeviceInput input("");
     Require(input.State(0) == InputState::NO_SERVER, "server assumed");
     input.SetServer(true);
     Require(input.State(0) == InputState::NO_DEVICE, "device assumed");
@@ -226,7 +229,7 @@ void DeviceTest() {
     input.Receive("C", packet, 800);
     Require(input.Take(800).size() == 1, "a headset from before the lost connection still counts");
 
-    pico_runtime::DeviceInput chosen("B", false);
+    pico_runtime::DeviceInput chosen("B");
     chosen.SetServer(true);
     chosen.SetDevice("A", true);
     Require(chosen.State(0) == InputState::DEVICE_MISSING, "requested device assumed");
@@ -290,7 +293,7 @@ std::string Announcement(const char *at, const std::string &peer) {
     address.sin_port = htons(29888);
     Require(inet_pton(AF_INET, at, &address.sin_addr) == 1 &&
         bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0, "UDP bind failed");
-    const auto input = pico_runtime::OpenTcpHeadset("127.0.0.1", peer, "", false);
+    const auto input = pico_runtime::OpenTcpHeadset("127.0.0.1", peer, "");
     pollfd pfd{fd, POLLIN, 0};
     char bytes[64];
     const auto size = poll(&pfd, 1, 2000) > 0 ? recv(fd, bytes, sizeof(bytes), 0) : 0;
@@ -305,10 +308,10 @@ void TcpTest() {
     Require(Announcement("127.0.0.1", "127.0.0.1") == announcement, "not announced to the requested headset");
     Require(Announcement("127.255.255.255", "") == announcement, "not announced to the subnet");
     {
-        auto blocked = OpenTcpHeadset("127.0.0.1", "127.0.0.2", "", false);
+        auto blocked = OpenTcpHeadset("127.0.0.1", "127.0.0.2", "");
         Client().ExpectClosed();
     }
-    auto input = OpenTcpHeadset("127.0.0.1", "127.0.0.1", "PA7", false);
+    auto input = OpenTcpHeadset("127.0.0.1", "127.0.0.1", "PA7");
     const auto wait = [&](InputState expected) {
         for (int i = 0; i < 1000; ++i) {
             if (input->State(MonotonicNs()) == expected) return;
@@ -360,14 +363,14 @@ void TcpTest() {
 
 void SdkTest() {
     const std::string library = FAKE_PXREA_SDK;
-    ExpectFailure([] { pico_runtime::OpenHeadset("/nonexistent/sdk.so", "", false); }, "--sdk");
-    ExpectFailure([] { pico_runtime::OpenHeadset("libm.so.6", "", false); }, "PXREAInit");
+    ExpectFailure([] { pico_runtime::OpenHeadset("/nonexistent/sdk.so", ""); }, "--sdk");
+    ExpectFailure([] { pico_runtime::OpenHeadset("libm.so.6", ""); }, "PXREAInit");
     void *handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
     Require(handle != nullptr, "fake SDK not loaded");
     int &init_result = *static_cast<int *>(dlsym(handle, "FakeInitResult"));
     const auto send = reinterpret_cast<void (*)(pxrea::Event, void *)>(dlsym(handle, "FakeEvent"));
     init_result = 7;
-    ExpectFailure([&] { pico_runtime::OpenHeadset(library, "", false); }, "7");
+    ExpectFailure([&] { pico_runtime::OpenHeadset(library, ""); }, "7");
     init_result = 0;
 
     auto state = std::make_unique<pxrea::DeviceState>();
@@ -378,9 +381,9 @@ void SdkTest() {
         std::memcpy(state->json, text.data(), text.size());
     };
     for (int connection = 0; connection < 2; ++connection) {
-        auto headset = pico_runtime::OpenHeadset(library, "", false);
+        auto headset = pico_runtime::OpenHeadset(library, "");
         Require(headset->State(pico_runtime::MonotonicNs()) == InputState::NO_DEVICE, "event during init lost");
-        ExpectFailure([&] { pico_runtime::OpenHeadset(library, "", false); }, "只能有一个连接");
+        ExpectFailure([&] { pico_runtime::OpenHeadset(library, ""); }, "只能有一个连接");
         send(pxrea::Event::DEVICE_FIND, device);
         send(pxrea::Event::DEVICE_FIND, nullptr);
         fill(TrackingPacket().dump());

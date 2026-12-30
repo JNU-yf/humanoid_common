@@ -18,7 +18,7 @@ namespace pico_runtime {
 
 /** @brief 在指定本机 IPv4 的 63901 端口接收一台头显。peer 和 device 可分别限定来源 IPv4 和序列号。 */
 std::unique_ptr<BodyInput> OpenTcpHeadset(const std::string &address, const std::string &peer,
-    const std::string &device, bool legacy_controllers);
+    const std::string &device);
 
 }  // namespace pico_runtime
 
