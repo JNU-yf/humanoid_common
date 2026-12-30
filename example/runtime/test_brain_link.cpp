@@ -218,12 +218,30 @@ void ActionChunkTest() {
     rejection.reference = {};
     brain_link::Encode(rejection, packet);
     const auto error = brain_link::DecodeActionChunk(packet.data(), packet.size());
-    Require(error.reference.Empty() && error.rejection == rejection.rejection &&
+    Require(error.reference.Empty() && error.rejection == rejection.rejection && !error.finished &&
         error.instruction_sequence == chunk.instruction_sequence && error.session == chunk.session,
         "session-scoped rejection round trip");
     packet.push_back(1);
     Require(Throws([&] { brain_link::DecodeActionChunk(packet.data(), packet.size()); }),
         "an error must reject extra payload");
+
+    auto end = rejection;
+    end.finished = true;
+    brain_link::Encode(end, packet);
+    const auto finished = brain_link::DecodeActionChunk(packet.data(), packet.size());
+    Require(finished.finished && finished.rejection == end.rejection && finished.reference.Empty() &&
+        finished.session == chunk.session, "normal end round trip");
+    end.rejection.clear();
+    Require(Throws([&] { brain_link::Encode(end, packet); }), "a normal end needs a reason");
+    end.reference = chunk.reference;
+    Require(Throws([&] { brain_link::Encode(end, packet); }), "a reference cannot end the run");
+    auto unexplained = header;
+    unexplained["finished"] = true;
+    cursor = brain_link::framing::Begin(unexplained, 30 * sizeof(float), packet);
+    cursor = brain_link::framing::Put(cursor, data.values.data(), data.values.size());
+    brain_link::framing::Put(cursor, data.aux_target_pos.data(), data.aux_target_pos.size());
+    Require(Throws([&] { brain_link::DecodeActionChunk(packet.data(), packet.size()); }),
+        "a received end needs a reason, too");
 
     const brain_link::ActionChunk body_only = MakeChunk(3, 8, 0);
     brain_link::Encode(body_only, packet);

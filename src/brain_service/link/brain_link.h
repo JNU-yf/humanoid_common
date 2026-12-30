@@ -5,7 +5,7 @@
  * @file brain_link.h
  * @brief control 进程与大脑进程之间的两种消息：机器人状态和动作段
  *
- * control 发布机器人状态、当前指令和跟踪器的参考要求。大脑返回运动参考或不兼容的原因。
+ * control 发布机器人状态、当前指令和跟踪器的参考要求。大脑返回运动参考、不兼容的原因或结束本次运行的原因。
  * 两个方向各用一条单向通道，任何一端可以单独重启。
  */
 
@@ -53,7 +53,8 @@ struct ActionChunk {
     double observation_time = 0.0;      ///< 观测采集时刻 (s)；第 0 行对应该时刻
     double inference_ms = 0.0;          ///< 本次推理耗时 (ms)
     motion_reference::Reference reference;
-    std::string rejection;  ///< 非空时只传拒绝原因，不含动作
+    std::string rejection;  ///< 非空时只传原因，不含动作
+    bool finished = false;  ///< rejection 是大脑正常结束本次运行的原因；旧版 control 按拒绝处理，同样停止
 };
 
 /** @brief 状态消息的字节上限，供订阅端设置接收限制。 */

@@ -130,7 +130,7 @@ public:
 /**
  * @brief 实时规划器
  *
- * Start / Stop 在宿主的后台线程调用，可以阻塞。Update / Output / Idle / Stats
+ * Start / Stop 在宿主的后台线程调用，可以阻塞。Update / Finished / Output / Idle / Stats
  * 在跟踪策略的推理线程每步调用，不得阻塞、不得等待低优先级线程持有的锁；
  * 耗时的规划放在规划器自己的工作线程，或保证单步计算在微秒级完成。
  */
@@ -141,6 +141,14 @@ public:
 
     /** @brief 提交最新的机器人状态、运动指令、播放情况和 RL 时间。 */
     virtual void Update(const PlannerInput &input) = 0;
+
+    /**
+     * @brief 规划器自行结束本次运行的原因；继续运行时为空
+     *
+     * 宿主在 Update 之后、Output 之前读取。非空时立即交还待命参考，状态回到 READY，
+     * 原因写入 PlannerStatus.detail；不算失败，之后可以再次 Start。
+     */
+    virtual std::string Finished() const { return {}; }
 
     /**
      * @brief 最近一次发布；尚未发布时为空

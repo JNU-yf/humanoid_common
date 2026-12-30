@@ -361,6 +361,53 @@ void TestExchange() {
     planner->Stop();
 }
 
+// The brain can end a run: normally with a reason to show, or with a rejection that fails the planner.
+void TestEndByTheBrain() {
+    const TempYaml yaml(Endpoints("end") + "    instruction: follow\n" +
+        "    max_latency: 0.5\n    first_chunk_timeout: 1000\n    hold_timeout: 1000\n");
+    const auto planner = Create(yaml);
+    Brain brain("end");
+    Tracker tracker(*planner);
+    tracker.Start();
+    Connect(tracker, brain);
+    const auto end = [&](const brain_link::RobotStateSample &state, bool finished) {
+        auto chunk = brain.Chunk(state, 0.0F);
+        chunk.reference = {};
+        chunk.rejection = "the operator stopped";
+        chunk.finished = finished;
+        return chunk;
+    };
+    const auto ends_with = [&](const brain_link::ActionChunk &chunk, int steps = 400) {
+        return tracker.Until([&] {
+            brain.Send(chunk);
+            return !planner->Finished().empty();
+        }, steps);
+    };
+
+    const auto state = Fresh(tracker, brain);
+    auto foreign = end(state, true);
+    foreign.session = "another-run";
+    Require(planner->Finished().empty() && !ends_with(foreign, 20), "the end of another run must be ignored");
+    const auto held = tracker.output;
+    Require(ends_with(end(state, true)) && planner->Finished() == "the operator stopped" && tracker.output == held,
+        "a normal end is not a failure and gives its reason");
+
+    static_cast<void>(Restart(*planner, tracker, brain, state.session));
+    Require(planner->Finished().empty() && !ends_with(end(state, true), 20),
+        "the end of the previous run must not end the next one");
+    Require(Deliver(tracker, brain, brain.Chunk(Fresh(tracker, brain), 0.2F)),
+        "a run after a normal end must follow the brain");
+    const auto rejection = end(Fresh(tracker, brain), false);
+    std::string failure;
+    for (int step = 0; step < 400 && failure.empty(); ++step) {
+        brain.Send(rejection);
+        failure = tracker.Failure(1);
+    }
+    Require(failure.find("the operator stopped") != std::string::npos && planner->Finished().empty(),
+        "a rejection must fail the planner: " + failure);
+    planner->Stop();
+}
+
 // RL time follows the wall clock here.
 void TestInstructionMode() {
     const TempYaml yaml(Endpoints("instructions") +
@@ -499,6 +546,7 @@ void TestConfiguration() {
 int main() {
     try {
         TestExchange();
+        TestEndByTheBrain();
         TestInstructionMode();
         TestTimeouts();
         TestFreeText();

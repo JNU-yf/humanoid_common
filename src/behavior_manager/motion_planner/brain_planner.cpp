@@ -156,11 +156,13 @@ public:
             mailbox_.argument.clear();
             output_.reset();
             failure_.clear();
+            finished_.clear();
         }
         tracker_output_.reset();
         requested_ = 0;
         waiting_ = false;
         tracker_failure_.clear();
+        tracker_finished_.clear();
         retired_.clear();
         started_s_ = time_s;
         now_s_ = time_s;
@@ -205,7 +207,10 @@ public:
         box.gyro = input.robot.gyro;
         if (output_sequence_ == requested_ && tracker_output_ != output_) tracker_output_ = output_;
         if (tracker_failure_.empty() && !failure_.empty()) tracker_failure_ = failure_;
+        if (tracker_finished_.empty() && !finished_.empty()) tracker_finished_ = finished_;
     }
+
+    std::string Finished() const override { return tracker_finished_; }
 
     std::shared_ptr<const PlannerOutput> Output() override {
         if (!tracker_failure_.empty()) throw std::runtime_error(tracker_failure_);
@@ -377,7 +382,7 @@ private:
         if (!chunk.rejection.empty() || chunk.reference.Type() != settings_.schema) {
             std::lock_guard<std::mutex> lock(mutex_);
             if (mailbox_.argument_sequence != instruction_sequence || mailbox_.stopping) return;
-            failure_ = !chunk.rejection.empty() ? chunk.rejection :
+            (chunk.finished ? finished_ : failure_) = !chunk.rejection.empty() ? chunk.rejection :
                 "reference_type mismatch: expected " + settings_.schema->id + ", got " + chunk.reference.Type()->id;
             return;
         }
@@ -451,12 +456,14 @@ private:
     uint64_t output_sequence_ = 0;
     std::shared_ptr<const PlannerOutput> output_;
     std::string failure_;
+    std::string finished_;
 
     // Inference thread only.
     uint64_t requested_ = 0;
     bool waiting_ = false;
     std::shared_ptr<const PlannerOutput> tracker_output_;
     std::string tracker_failure_;
+    std::string tracker_finished_;
     double started_s_ = 0.0;
     double now_s_ = 0.0;
     bool stopping_ = false;
