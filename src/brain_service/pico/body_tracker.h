@@ -74,7 +74,10 @@ public:
     bool Calibrated() const { return origin_.has_value(); }
     /** @brief 最近一帧的站姿，标定后不再更新 */
     const Stance &LastStance() const { return stance_; }
-    /** @return 身体姿态是否仍在更新。丢失全身标定后数据包会继续到达，但其中的关节停在原处 */
+    /**
+     * @return 身体姿态是否仍在更新。丢失全身标定后数据包会继续到达，但其中的关节停在原处。
+     *         关节带时间戳时看时间戳，不带时看姿态是否变化
+     */
     bool Updating(int64_t now_ns) const;
     /** @return 当前时刻的窗口；没有标定、历史不够长或姿态不再更新时为空 */
     std::optional<Window> Sample(int64_t now_ns) const;
@@ -91,8 +94,9 @@ private:
     uint64_t generation_ = 0;
     int64_t body_ns_ = 0;      // Headset clock of the newest frame.
     int64_t received_ns_ = 0;
+    std::array<Pose, kBodyJoints> joint_poses_;             // As reported in the newest frame.
     std::array<int64_t, kBodyJoints> joint_ns_{};           // Headset clock, 0 when not reported.
-    std::array<int64_t, kBodyJoints> joint_received_ns_{};  // When joint_ns_ last advanced.
+    std::array<int64_t, kBodyJoints> joint_received_ns_{};  // When the joint was last measured again.
     Stance stance_;
     int64_t standing_since_ns_ = 0;
     BodyFilter filter_;

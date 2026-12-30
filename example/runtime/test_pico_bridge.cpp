@@ -167,6 +167,16 @@ BodyFrame Frame(int64_t time_ns, const Body &body, int64_t delay_ns = 0) {
     return frame;
 }
 
+// As the headset reports it: only the head has a time of its own. Tracking noise moves each joint that is measured.
+BodyFrame HeadTimed(BodyFrame frame, bool measured = true) {
+    const double noise = measured ? 1.0e-9 * static_cast<double>(frame.packet_ns / kMs % 1000) : 0.0;
+    for (std::size_t joint = 0; joint < kBodyJoints; ++joint) {
+        frame.joints[joint].position.x() += noise;
+        if (joint != 15) frame.joint_ns[joint] = 0;
+    }
+    return frame;
+}
+
 void SkeletonTest() {
     const auto straight = pico_runtime::Reconstruct(Person());
     Require(straight.root.angularDistance(Eigen::Quaterniond::Identity()) < 1.0e-9, "forward is not +x");
@@ -201,14 +211,20 @@ void SkeletonTest() {
 }
 
 void CalibrationTest() {
-    // During the pause either no frame arrives or one joint keeps its clock.
-    const auto calibrated_ms = [](auto person, int64_t from_ms = 0, int64_t to_ms = 0, bool frozen = false) {
+    // During the pause either no frame arrives or one joint is frozen: it keeps its time, or its pose without one.
+    const auto calibrated_ms = [](auto person, int64_t from_ms = 0, int64_t to_ms = 0, bool frozen = false,
+            bool head_timed = false) {
         BodyTracker tracker;
         for (int64_t time = 1; time < 2500 * kMs; time += kFrameNs) {
             BodyFrame frame = Frame(time, person(time));
+            if (head_timed) frame = HeadTimed(frame);
             if (time >= from_ms * kMs && time < to_ms * kMs) {
                 if (!frozen) continue;
-                frame.joint_ns[7] = from_ms * kMs;
+                if (head_timed) {
+                    frame.joints[7] = person(from_ms * kMs)[7];
+                } else {
+                    frame.joint_ns[7] = from_ms * kMs;
+                }
             }
             tracker.Add(frame);
             if (tracker.Calibrated()) return time / kMs;
@@ -222,6 +238,9 @@ void CalibrationTest() {
     Require(calibrated_ms(sits_once) > 800, "sitting does not restart the wait");
     Require(calibrated_ms(standing, 300, 450) > 940, "a gap does not restart the wait");
     Require(calibrated_ms(standing, 100, 1500, true) >= 2000, "calibrated on a frozen joint");
+    const int64_t head_timed_ms = calibrated_ms(standing, 0, 0, false, true);
+    Require(head_timed_ms >= 500 && head_timed_ms < 520, "joints without a time are not accepted");
+    Require(calibrated_ms(standing, 100, 1500, true, true) >= 2000, "calibrated on a frozen joint without a time");
 
     BodyTracker tracker;
     int64_t time = 1;
@@ -240,8 +259,10 @@ void ResamplingTest() {
         const double distance = static_cast<double>(std::max<int64_t>(time - kWalkNs, 0)) * 1.0e-9;
         return Person(true, 0.3, Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitY()) * Eigen::Vector3d(0, 0, -distance));
     };
-    // Windows every 20 ms while the frames of [gap_ns, resume_ns) are missing.
-    const auto play = [&](int64_t gap_ns, int64_t resume_ns, bool frozen, auto check) {
+    // Windows every 20 ms while the frames of [gap_ns, resume_ns) are missing, or one joint is frozen from gap_ns on:
+    // it keeps its time, or its pose without one.
+    enum class Frozen { NONE, TIME, POSE };
+    const auto play = [&](int64_t gap_ns, int64_t resume_ns, Frozen frozen, auto check) {
         BodyTracker tracker;
         std::size_t index = 0;
         int64_t frame = 1;
@@ -252,13 +273,15 @@ void ResamplingTest() {
                 if (arrival > now) break;
                 received = arrival;
                 BodyFrame next = Frame(frame, person(frame), arrival - frame);
-                if (frozen && frame >= gap_ns) next.joint_ns[5] = gap_ns;
-                if (frozen || frame < gap_ns || frame >= resume_ns) tracker.Add(next);
+                if (frozen == Frozen::POSE) next = HeadTimed(next);
+                if (frozen == Frozen::POSE && frame >= gap_ns) next.joints[5] = person(gap_ns)[5];
+                if (frozen == Frozen::TIME && frame >= gap_ns) next.joint_ns[5] = gap_ns;
+                if (frozen != Frozen::NONE || frame < gap_ns || frame >= resume_ns) tracker.Add(next);
             }
             check(now, tracker.Sample(now), tracker.Calibrated());
         }
     };
-    play(0, 0, false, [&](int64_t now, const auto &window, bool) {
+    play(0, 0, Frozen::NONE, [&](int64_t now, const auto &window, bool) {
         // Half a second of standing and 200 ms of history.
         Require(now > 680 * kMs || !window, "window without a full history");
         Require(now < 760 * kMs || window, "window missing at " + std::to_string(now / kMs) + " ms");
@@ -271,7 +294,7 @@ void ResamplingTest() {
         const double lag = static_cast<double>(now - kWalkNs) * 1.0e-9 - window->back().pelvis.x();
         Require(lag > 0.02 && lag < 0.06, "window lags by " + std::to_string(lag) + " s");
     });
-    const auto pause = [&](int64_t gap_ms, bool frozen) {
+    const auto pause = [&](int64_t gap_ms, Frozen frozen = Frozen::NONE) {
         int64_t missing = 0;
         play(2000 * kMs, (2000 + gap_ms) * kMs, frozen, [&](int64_t now, const auto &window, bool calibrated) {
             if (now < kWalkNs) return;
@@ -281,10 +304,11 @@ void ResamplingTest() {
         return missing;
     };
     // The 177 ms gap of a recorded session. The planner tolerates 220 ms without a new window.
-    Require(pause(90, false) == 0, "short gap interrupts the windows");
-    Require(pause(177, false) > 0 && pause(177, false) <= 100, "windows must resume with the first frame");
-    Require(pause(300, false) >= 380, "a long gap must not be interpolated");
-    Require(pause(0, true) >= 860, "a frozen joint must stop the windows");
+    Require(pause(90) == 0, "short gap interrupts the windows");
+    Require(pause(177) > 0 && pause(177) <= 100, "windows must resume with the first frame");
+    Require(pause(300) >= 380, "a long gap must not be interpolated");
+    Require(pause(0, Frozen::TIME) >= 860, "a frozen joint must stop the windows");
+    Require(pause(0, Frozen::POSE) >= 860, "a frozen joint without a time must stop the windows");
 }
 
 void StrideTest() {
@@ -447,18 +471,25 @@ public:
     std::vector<BodyFrame> Take(int64_t) override { return std::exchange(frames, {}); }
     InputState State(int64_t) const override { return state; }
     bool StopPressed() const override { return stop; }
-    // One second of the given person that ended some time ago. Frozen joints keep the time of an old packet.
+    // One second of the given person that ended some time ago. Frozen joints keep the time of an old packet, or
+    // their pose if only the head has a time.
     void Show(const Body &body, int64_t ended_ms = 0, bool frozen = false) {
         const int64_t end = pico_runtime::MonotonicNs() - ended_ms * kMs;
         for (int64_t time = end - 1000 * kMs; time <= end; time += kFrameNs) {
-            frames.push_back(Frame(time, body));
-            if (frozen) frames.back().joint_ns.fill(1);
+            BodyFrame frame = Frame(time, body);
+            if (head_timed) {
+                frame = HeadTimed(frame, !frozen);
+            } else if (frozen) {
+                frame.joint_ns.fill(1);
+            }
+            frames.push_back(frame);
         }
     }
 
     std::vector<BodyFrame> frames;
     InputState state = InputState::TRACKING;
     bool stop = false;
+    bool head_timed = false;
 };
 
 void SourceTest() {
@@ -526,12 +557,14 @@ void ReminderTest() {
         "the reminder does not describe the operator: " + log.Text());
 }
 
-// After a lost body calibration the packets go on with the last joints, before or while the robot follows.
-void FrozenBodyTest() {
+// After a lost body calibration the packets go on with the last joints, before or while the robot follows. Either
+// every joint has a time of its own or only the head.
+void FrozenBodyTest(bool head_timed) {
     for (const bool following : {false, true}) {
         const LogCapture log;
         auto fake = std::make_unique<FakeInput>();
         FakeInput &input = *fake;
+        input.head_timed = head_timed;
         const auto setup = pico_runtime::MakeSource({}, std::move(fake));
         brain_runtime::History history(1);
         history.back().base_quat = {1.0, 0.0, 0.0, 0.0};
@@ -770,11 +803,15 @@ std::string TrackingPacket(const BodyFrame &frame, bool buttons, bool tracked) {
         const Eigen::Vector3d &p = pose.position;
         const Eigen::Quaterniond &q = pose.orientation;
         std::ostringstream out;
+        out.precision(15);
         out << p.x() << ',' << p.y() << ',' << p.z() << ',' << q.x() << ',' << q.y() << ',' << q.z() << ',' << q.w();
         return out.str();
     };
     json joints = json::array();
-    for (const Pose &joint : frame.joints) joints.push_back({{"p", text(joint)}, {"t", frame.packet_ns}});
+    for (std::size_t i = 0; i < kBodyJoints; ++i) {
+        joints.push_back({{"p", text(frame.joints[i])}});
+        if (frame.joint_ns[i] != 0) joints.back()["t"] = frame.joint_ns[i];
+    }
     const json controller = {{"pose", text(frame.devices[1])}, {"isTracked", tracked}, {"trackingState", 3},
         {"primaryButton", buttons}, {"secondaryButton", buttons}};
     return json({{"timeStampNs", frame.packet_ns}, {"Input", 1}, {"appState", {{"focus", true}}},
@@ -818,7 +855,8 @@ void HeadsetTest() {
     const auto until = [&](const std::function<bool()> &done, int limit_ms = 10000) {
         const auto deadline = Clock::now() + std::chrono::milliseconds(limit_ms);
         while (!done() && Clock::now() < deadline) {
-            const std::string text = TrackingPacket(Frame(pico_runtime::MonotonicNs(), Person()), buttons, tracked);
+            const BodyFrame frame = HeadTimed(Frame(pico_runtime::MonotonicNs(), Person()));
+            const std::string text = TrackingPacket(frame, buttons, tracked);
             *packet = {};
             std::memcpy(packet->device, device, sizeof(device));
             std::memcpy(packet->json, text.data(), text.size());
@@ -875,7 +913,8 @@ int main() {
     WriteFailureTest();
     SourceTest();
     ReminderTest();
-    FrozenBodyTest();
+    FrozenBodyTest(false);
+    FrozenBodyTest(true);
     LostInputTest();
     StopTest();
     ConfigTest();

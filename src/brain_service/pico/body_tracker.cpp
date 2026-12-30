@@ -121,11 +121,18 @@ void BodyTracker::Add(const BodyFrame &raw) {
     if (raw.generation != generation_) Reset();
     if (raw.body_ns <= body_ns_ || raw.received_ns < received_ns_) return;  // Repeated or out of order.
     if (raw.received_ns - received_ns_ > kStaleNs) standing_since_ns_ = 0;
+    const bool first = body_ns_ == 0;
     generation_ = raw.generation;
     body_ns_ = raw.body_ns;
     received_ns_ = raw.received_ns;
     for (std::size_t i = 0; i < kBodyJoints; ++i) {
-        if (raw.joint_ns[i] <= joint_ns_[i]) continue;
+        // The headset reports a time for the head only. Tracking noise changes the pose of every joint it measures.
+        const Pose &pose = raw.joints[i];
+        const bool moved = first || pose.position != joint_poses_[i].position ||
+            pose.orientation.coeffs() != joint_poses_[i].orientation.coeffs();
+        const bool measured = raw.joint_ns[i] == 0 ? moved : raw.joint_ns[i] > joint_ns_[i];
+        joint_poses_[i] = pose;
+        if (!measured) continue;
         joint_ns_[i] = raw.joint_ns[i];
         joint_received_ns_[i] = raw.received_ns;
     }
@@ -146,11 +153,9 @@ void BodyTracker::Add(const BodyFrame &raw) {
 }
 
 bool BodyTracker::Updating(int64_t now_ns) const {
-    if (now_ns - received_ns_ > kStaleNs) return false;
-    for (std::size_t i = 0; i < kBodyJoints; ++i) {
-        if (joint_ns_[i] != 0 && now_ns - joint_received_ns_[i] > kStaleNs) return false;
-    }
-    return true;
+    // No joint is newer than the newest frame, so this also covers missing packets.
+    return std::all_of(joint_received_ns_.begin(), joint_received_ns_.end(),
+        [&](int64_t received_ns) { return now_ns - received_ns <= kStaleNs; });
 }
 
 SmplPose BodyTracker::At(int64_t time_ns) const {
