@@ -15,7 +15,7 @@
 | `motion_planner.h/.cpp` | 接口 `RealtimePlanner`、`OfflinePlanner`，发布内容 `PlannerOutput`，按 `type` 注册的工厂 |
 | `planner_host.h/.cpp` | `PlannerHost`：读取机型登记，在后台线程加载、启动、生成、停止规划器，上报阶段、进度和统计 |
 | `planner_binding.h/.cpp` | `PlannerBinding`、`ReferenceSink`：把规划器的发布转换成跟踪策略的参考切换 |
-| [`reference/`](reference/reference.h) | `PlannerOutput::reference` 的类型注册、校验、时效和编解码，包含内置的 [隐变量段](reference/latent.h) |
+| [`reference/`](reference/reference.h) | `PlannerOutput::reference` 的类型注册、校验、时效和编解码，包含内置的 [隐变量段](reference/latent.h) 和 [人体姿态窗口](reference/smpl_window.h) |
 | `../policy_adapter/sonic_motion_planner.cpp` | 已注册的类型 `sonic_planner` |
 | `brain_planner.cpp` | 已注册的类型 `brain`，把另一进程发布的运动参考交给跟踪策略 |
 | `../../runtime/common/planner_catalog.h` | control 与操作服务共用的登记读取 |
@@ -416,6 +416,33 @@ const motion_planner::PlannerTypeRegistration kGaitSelector("gait_selector", {
 跳过已经过期的行。隐变量来自另一进程的规划器在自己的工作线程收发数据，`Update` /
 `Output` 只交换最新状态和已转换好的发布。
 
+## 人体姿态窗口
+
+`smpl_window/v1` 让规划器用人体的全身姿态驱动带 SMPL 编码分支的跟踪策略。人体姿态由策略的
+编码器转换成动作解码器的输入，不需要先重定向到机器人关节。一次发布是一个完整窗口：
+
+| 字段 | 内容 |
+| --- | --- |
+| `joints` | 10 帧 × 24 关节 × 3 (m)，关节在根坐标系中的位置：x 向前、y 向左、z 向上。SMPL 关节顺序，22、23 为拇指指尖 |
+| `root_quat` | 10 帧 × 4（wxyz），根在机器人 `base_quat` 所用世界坐标系中的朝向。单位四元数表示直立并朝向 +x |
+
+帧间隔 20 ms，最早的一帧在前。帧数、间隔或关节顺序不同的窗口须使用另一个版本标识。
+
+`joints` 的原点不在盆骨上，与编码器的训练数据一致。设 `p` 为发布方自己的世界坐标系（z 向上）中的关节位置，
+`r` 为根在同一坐标系中的朝向（单位四元数表示直立并朝向 +x），则关节 i 的值为 `r⁻¹ · (p_i − p_0 + o)`，其中
+`o = (−0.351, −0.003, 0.012)` m 是 SMPL 静止姿态的盆骨位置。`o` 在世界坐标系中不变，所以 0 号关节的值会随人的
+朝向改变。发布方通常把操作者的朝向对齐到机器人，此时 `root_quat` 与 `r` 相差一个水平转角；计算 `joints` 须使用 `r`。
+
+| 环节 | 行为 |
+| --- | --- |
+| 校验 | 数组长度固定、数值有限、朝向为单位四元数。不限制关节位置的范围 |
+| 接管 | 跟踪策略采用后立即生效，不做过渡：人体关节位置没有可插值的机器人参考。发布方须等操作者站直后再开始发布 |
+| 更新 | 同一规划器的后续窗口原位替换上一个。没有新窗口时保持最近的一个 |
+| 时效 | 观测后 0.1 s 内到达才采用（`max_age`）。窗口的有效时长为 20 ms，之后等待下一个窗口的上限是规划器的 `hold_timeout` |
+| 交还 | 停止、失败或切换策略时，以机器人的实测姿态为起点按目录的 `transition_duration` 过渡回待命参考 |
+
+[`pico_runtime`](../../../README.md#pico-全身遥操pico_runtime) 用头显的全身追踪生成这种窗口。
+
 ## 跟踪策略接入规划器
 
 跟踪策略的 adapter 实现 `ReferenceSink` 的四个操作，并持有一个 `PlannerBinding`：
@@ -448,8 +475,13 @@ SONIC 与 SuperMimic adapter 均按此方式接入。SuperMimic 的目标输入�
 SONIC adapter 在配置了独立 encoder 且声明 `encoder.latent_space` 时接受隐变量段，单段
 最多 1024 行。跟随期间它跳过 encoder 推理，把当前行写入 decoder 的隐变量观测项；
 带附属关节目标时按 `robot_base.auxiliary_joints` 的上下限截幅后经
-`PolicyAdapter::AuxiliaryTargets()` 交给 `StateRL` 下发。SuperMimic adapter 不接受
-隐变量段。
+`PolicyAdapter::AuxiliaryTargets()` 交给 `StateRL` 下发。
+
+SONIC adapter 在配置了独立 encoder、`encoder.layout` 不是 `v1_1` 且 `future_frames` 为 10 时
+接受人体姿态窗口。跟随期间每个推理步按机体的实测朝向把 `root_quat` 换算成相对朝向，
+走 encoder 的 SMPL 分支，手腕等其余字段填 0。
+
+SuperMimic adapter 不接受隐变量段和人体姿态窗口。
 
 ## 测试
 
@@ -460,7 +492,8 @@ ctest -R 'motion_planner|policy_adapter|supermimic|policy_switch' --output-on-fa
 - `test_motion_planner`：类型注册、发布校验、宿主状态机、准备进度，以及
   `PlannerBinding` 与 `ReferenceSink` 的约定，含隐变量段的接管、替换和拒绝。
 - `test_policy_adapter`、`test_supermimic`：SONIC、SuperMimic adapter 跟随三类规划器；
-  SONIC 另覆盖隐变量段的取行、附属关节目标和交还，以及 `v1_1` 的 encoder 输入排布。
+  SONIC 另覆盖隐变量段的取行、附属关节目标和交还，人体姿态窗口的接管、替换和交还，
+  以及 `v1_1` 的 encoder 输入排布。
 - `test_policy_switch`：未配置规划器的策略对启停请求的处理。
 - `test_reference_extension` 覆盖独立参考类型和跟踪器注册，验证目标替换、超时与退出。
 - `test_brain_planner`（`ctest -R latent_stream`）用模拟的大脑进程检查 `brain` 规划器的

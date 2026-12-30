@@ -43,7 +43,8 @@ find_package(nlohmann_json 3.7 REQUIRED)
 # 规划器和大脑共享参考格式，关闭大脑时跟踪策略仍需使用。
 add_library(humanoid_motion_reference SHARED
     src/behavior_manager/motion_planner/reference/registry.cpp
-    src/behavior_manager/motion_planner/reference/latent.cpp)
+    src/behavior_manager/motion_planner/reference/latent.cpp
+    src/behavior_manager/motion_planner/reference/smpl_window.cpp)
 target_include_directories(humanoid_motion_reference PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/behavior_manager>)
 target_link_libraries(humanoid_motion_reference PUBLIC nlohmann_json::nlohmann_json)

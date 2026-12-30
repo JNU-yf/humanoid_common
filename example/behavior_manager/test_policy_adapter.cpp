@@ -97,6 +97,23 @@ const char kSonicDecoderProbeOnnx[] =
     "cm9iZSouCB0QBzofABwdP0BdhQfhBwAAAAAAAAAAAAAAAAAAAAAAAAAAAEIHaW5kaWNlc1obCghvYnNfZGljdBIPCg0I"
     "ARIJCgIIAQoDCOIHYhgKBmFjdGlvbhIOCgwIARIICgIIAQoCCB1CBAoAEA0";
 
+// The 1762-value input again, with the SMPL mode's fields spelled out. Tokens: 0-3 the mode field; 4-9 human
+// joint values 0, 1, 2, 71, 72 and 719; 10-27 root orientations of frames 0, 1 and 9; 28, 29 and 63 the same
+// inputs as above; 30-31 the ends of the wrist field; 32-61 joint 0 of every block of 29 before frame 10;
+// 62 the last value before the human pose.
+const char kSonicSmplEncoderProbeOnnx[] =
+    "CAg6kwIKOAoIb2JzX2RpY3QKB2luZGljZXMSDmVuY29kZWRfdG9rZW5zIgZHYXRoZXIqCwoEYXhpcxgBoAECEhJzbXBs"
+    "X2VuY29kZXJfcHJvYmUqgwEIQBAHOnQAAQIDmgebB5wH4QfiB+kM6gzrDOwM7QzuDO8M8AzxDPIM8wz0DPUMoA2hDaIN"
+    "ow2kDaUNHB2mDeENBCE+W3iVAbIBzwHsAYkCpgLDAuAC/QKaA7cD1APxA44EqwTIBOUEggWfBbwF2QX2BZMGsAbNBpkH"
+    "P0IHaW5kaWNlc1obCghvYnNfZGljdBIPCg0IARIJCgIIAQoDCOINYiAKDmVuY29kZWRfdG9rZW5zEg4KDAgBEggKAggB"
+    "CgIIQEIECgAQDQ";
+// The first 64 values of a 1751-value v1_1 input.
+const char kSonicV11EncoderProbeOnnx[] =
+    "CAg63gEKOAoIb2JzX2RpY3QKB2luZGljZXMSDmVuY29kZWRfdG9rZW5zIgZHYXRoZXIqCwoEYXhpcxgBoAECEhJ2MV8x"
+    "X2VuY29kZXJfcHJvYmUqTwhAEAc6QAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0u"
+    "LzAxMjM0NTY3ODk6Ozw9Pj9CB2luZGljZXNaGwoIb2JzX2RpY3QSDwoNCAESCQoCCAEKAwjXDWIgCg5lbmNvZGVkX3Rv"
+    "a2VucxIOCgwIARIICgIIAQoCCEBCBAoAEA0";
+
 // Opset 13, IR 8: repeat the four context frames to produce 64 qpos frames.
 // Declares the planner's named inputs without requiring deployment model assets.
 const char kPlannerContextRepeatOnnx[] =
@@ -2144,6 +2161,206 @@ void TestSonicLatentPlanner() {
     script.Reset();
 }
 
+// A human pose window goes through the encoder's SMPL mode: joint positions as published, root orientations
+// relative to the body measured in this step, every other field masked.
+void TestSonicSmplWindowPlanner() {
+    using Phase = robot_base::PlannerStatus::Phase;
+    constexpr int kJoints = 29;
+    auto &script = fake_planners::GetScript();
+    script.Reset();
+    const TempSonicReference idle(kJoints);
+    const TempSonicOnnx encoder(kSonicSmplEncoderProbeOnnx);
+    const TempSonicOnnx decoder(kSonicDecoderProbeOnnx);
+
+    Config config;
+    config.type = "sonic";
+    config.reference_file = idle.Path().string();
+    config.future_frames = 10;
+    config.future_step = 5;
+    config.reference_motion_catalog.default_action = "idle";
+    config.reference_motion_catalog.transition_duration = 0.2;
+    behavior_manager::policy_adapter::ReferenceMotionConfig standby;
+    standby.name = "idle";
+    standby.file = idle.Path().string();
+    config.reference_motion_catalog.actions.push_back(standby);
+    config.encoder.model_path = encoder.Path().string();
+    behavior_manager::motion_planner::PlannerConfig teleop;
+    teleop.name = "teleop";
+    teleop.type = "fake_smpl_window";
+    teleop.reference_type = &motion_reference::Lookup<motion_reference::SmplWindow>();
+    teleop.minimum_command = {-1.0F, -1.0F, -1.0F};
+    teleop.maximum_command = {1.0F, 1.0F, 1.0F};
+    teleop.context.name = "teleop";
+    teleop.context.num_dof = kJoints;
+    config.planners.planners.push_back(teleop);
+
+    auto policy_config = MakeSonicPolicyConfig(kJoints);
+    policy_config.model_path = decoder.Path().string();
+    policy_config.action_scale = {1.0};
+    policy_config.strict_obs_dim_check = true;
+    policy_config.custom_array_dims = {{"sonic_latent", 64}, {"probe_history", 93}};
+    rl_policy::ModelInputBindingConfig input;
+    input.name = "obs_dict";
+    input.source = rl_policy::ModelInputSource::OBSERVATION;
+    policy_config.model_io.inputs.push_back(input);
+    rl_policy::ModelOutputBindingConfig output;
+    output.name = "action";
+    output.target = rl_policy::ModelOutputTarget::ACTION;
+    policy_config.model_io.outputs.push_back(output);
+    policy_config.obs_segments.push_back({{"sonic_latent"}, "", 0, "oldest_first", true});
+    policy_config.obs_segments.push_back({{"probe_history"}, "flat_history", 10, "oldest_first", true});
+    rl_policy::PolicyExecutor policy;
+    policy.Init(policy_config);
+
+    robot_base::RobotData robot = robot_base::RobotData::Create(kJoints);
+    robot.environment = robot_base::RuntimeEnvironment::SIMULATION;
+    robot.joint_pos.assign(kJoints, 0.3);
+
+    auto adapter = Create(config, policy_config);
+    adapter->Reset(robot);
+    robot_base::PlannerRequest request;
+    std::array<double, 3> command{};
+    Eigen::VectorXf observation;  // Starts with the 64 tokens.
+    std::vector<double> action;
+    double time_s = 0.0;
+    const auto step = [&] {
+        static_cast<void>(adapter->SelectExecutor(command, policy));
+        adapter->HandlePlannerRequest(request);
+        adapter->PreparePolicySwitch(false, time_s);
+        const std::vector<float> history(93, 0.0F);
+        policy.SetCustomArray("probe_history", history.data(), 93);
+        adapter->PrepareInputs(robot, time_s, policy);
+        const std::array<double, 3> zeros = {};
+        policy.AssembleObs(zeros, zeros, 0.0, 0.0, 0.0, robot.joint_pos, robot.joint_vel,
+            robot.base_quat, zeros, 0.02F, observation);
+        policy.Infer(observation, action);
+        time_s += 0.02;
+    };
+    const auto until = [&](const std::function<bool(Phase)> &done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (true) {
+            step();
+            if (done(adapter->PlannerStatus()->phase)) return true;
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    const auto start = [&] {
+        ++request.sequence;
+        request.operation = robot_base::PlannerRequest::Operation::START;
+        request.planner = "teleop";
+    };
+    // The idle clip in the encoder's robot mode: joint 24 at 0.24 and frame 2 joint 1 at 0.01.
+    const auto in_standby = [&] {
+        return observation.segment(0, 28).isZero(1.0e-6F) && std::abs(action[1] - 0.24) < 1.0e-5 &&
+            std::abs(action[2] - 0.25) < 1.0e-5 && std::abs(action[3] - 0.01) < 1.0e-5;
+    };
+    // The fake window: joint value i is `value` + 0.001 i, the root faces +y and frame k pitches by 0.1 k rad.
+    const auto require_window = [&](float value, bool robot_faces_y, const std::string &message) {
+        Eigen::VectorXf expected = Eigen::VectorXf::Zero(64);
+        expected[0] = 2.0F;
+        int token = 4;
+        for (const int joint : {0, 1, 2, 71, 72, 719}) {
+            expected[token++] = value + 0.001F * static_cast<float>(joint);
+        }
+        for (const int frame : {0, 1, 9}) {
+            const float c = std::cos(0.1F * static_cast<float>(frame));
+            const float s = std::sin(0.1F * static_cast<float>(frame));
+            // The first two columns of the rotation, row by row.
+            if (robot_faces_y) {
+                expected.segment(token, 6) << c, 0.0F, 0.0F, 1.0F, -s, 0.0F;
+            } else {
+                expected.segment(token, 6) << 0.0F, -1.0F, c, 0.0F, -s, 0.0F;
+            }
+            token += 6;
+        }
+        for (int index = 0; index < 64; ++index) {
+            Require(std::abs(observation[index] - expected[index]) < 1.0e-5F,
+                message + ": token " + std::to_string(index) + " is " + std::to_string(observation[index]) +
+                ", expected " + std::to_string(expected[index]));
+        }
+    };
+
+    step();
+    Require(in_standby(), "before a planner starts the decoder follows the encoded standby");
+    start();
+    Require(until([](Phase phase) { return phase == Phase::RUNNING; }), "the human pose planner did not run");
+    require_window(0.5F, false, "the first window must take over at once");
+    Require(!adapter->ReadyForPolicySwitch(), "a policy cannot leave while a planner holds the reference");
+
+    // A held window is encoded again in every step, relative to the current body.
+    robot.base_quat = {std::sqrt(0.5), 0.0, 0.0, std::sqrt(0.5)};
+    step();
+    require_window(0.5F, true, "a held window must follow the measured orientation");
+    command[0] = 0.2;
+    step();
+    require_window(0.7F, true, "a new window must replace the old one at once");
+
+    // Handing back: the body crossfades from the measured pose (0.3) to the standby clip. The phase
+    // waits for the planner thread, so the encoder mode tells when the window was released.
+    command[0] = 0.0;
+    ++request.sequence;
+    request.operation = robot_base::PlannerRequest::Operation::STOP;
+    Require(until([&](Phase) { return observation[0] == 0.0F; }), "the human pose window was not released");
+    Require(observation.segment(0, 28).isZero(1.0e-6F) && std::abs(action[1] - 0.3) < 0.01,
+        "releasing a human pose window must start from the measured pose");
+    double previous = action[1];
+    for (int index = 0; index < 15; ++index) {
+        step();
+        Require(action[1] <= previous + 1.0e-6 && previous - action[1] < 0.02,
+            "releasing a human pose window must be a crossfade");
+        previous = action[1];
+    }
+    Require(until([](Phase phase) { return phase != Phase::RUNNING && phase != Phase::STOPPING; }),
+        "the human pose planner did not stop");
+    Require(in_standby() && adapter->ReadyForPolicySwitch(), "after the crossfade the tracker is in standby");
+
+    // The planner ends its run by itself: handed back in the same way, READY with the reason, and it can run again.
+    start();
+    Require(until([](Phase phase) { return phase == Phase::RUNNING; }), "the human pose planner did not run again");
+    script.finish = true;
+    Require(until([&](Phase) { return observation[0] == 0.0F; }) && std::abs(action[1] - 0.3) < 0.01,
+        "a finished run must hand back from the measured pose");
+    Require(until([](Phase phase) { return phase != Phase::RUNNING && phase != Phase::STOPPING; }) &&
+        adapter->PlannerStatus()->phase == Phase::READY && adapter->PlannerStatus()->detail == "finished by itself",
+        "a finished run is not a failure and leaves its reason: " + adapter->PlannerStatus()->detail);
+    for (int index = 0; index < 20; ++index) step();
+    Require(in_standby() && adapter->ReadyForPolicySwitch(), "after a finished run the tracker is in standby");
+    script.finish = false;
+    start();
+    Require(until([](Phase phase) { return phase == Phase::RUNNING; }) && adapter->PlannerStatus()->detail.empty(),
+        "the next run must start without the old reason");
+    require_window(0.5F, true, "the next run must follow its window");
+    ++request.sequence;
+    request.operation = robot_base::PlannerRequest::Operation::STOP;
+    Require(until([&](Phase phase) { return phase == Phase::READY && in_standby(); }), "the next run did not stop");
+
+    script.invalid_output = true;
+    start();
+    Require(until([](Phase phase) { return phase == Phase::FAILED; }) && in_standby() &&
+        adapter->PlannerStatus()->detail.find("non-finite SMPL window values") != std::string::npos,
+        "an invalid window must fail the planner and leave the standby in place");
+    script.Reset();
+
+    // Only a separate encoder with the release layout has this input.
+    const auto refused = [&](const Config &target) {
+        try {
+            Create(target, policy_config);
+        } catch (const std::invalid_argument &error) {
+            return std::string(error.what()).find("cannot consume smpl_window/v1") != std::string::npos;
+        }
+        return false;
+    };
+    const TempSonicOnnx heading_encoder(kSonicV11EncoderProbeOnnx);
+    Config heading = config;
+    heading.encoder.model_path = heading_encoder.Path().string();
+    heading.encoder.layout = "v1_1";
+    Require(refused(heading), "a v1_1 encoder must refuse human pose windows");
+    Config single_model = config;
+    single_model.encoder.model_path.clear();
+    Require(refused(single_model), "a policy without a separate encoder must refuse human pose windows");
+}
+
 void TestSonicPlannerTrajectory() {
     using Phase = robot_base::PlannerStatus::Phase;
     using ActionPhase = robot_base::InteractionStatus::Phase;
@@ -2960,6 +3177,7 @@ int main(int argc, char **argv) {
         TestSonicV11Layout();
         TestSonicSplitInference();
         TestSonicLatentPlanner();
+        TestSonicSmplWindowPlanner();
         TestSonicMotionCatalogPlayback();
         TestSonicPlannerTrajectory();
         TestSonicPlannerActions();

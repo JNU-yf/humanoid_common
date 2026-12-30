@@ -16,6 +16,7 @@
 #include "bfm_zero_policy_adapter.h"
 #include "reference_encoder.h"
 #include "motion_planner/reference/latent.h"
+#include "motion_planner/reference/smpl_window.h"
 #include "motion_planner/planner_binding.h"
 #include "runtime_logger.h"
 
@@ -1641,6 +1642,9 @@ struct SonicClip {
  * 规划器发布隐变量段时不经过 encoder：每步按 RL 时间取对应行直接交给 decoder，
  * 同一行的附属关节目标经 AuxiliaryTargets() 给出。隐变量没有可插值的运动学参考，
  * 接管时立即生效；交还时以实测姿态为起点过渡回待命参考，附属关节同步回到默认位置。
+ *
+ * 规划器发布人体姿态窗口时走 encoder 的 SMPL 分支：窗口给出关节点和根朝向，根朝向
+ * 在每个推理步按当前实测躯干姿态换算，其余字段置零。接管和交还与隐变量段相同。
  */
 class SonicPolicyAdapter final : public PolicyAdapter, private motion_planner::ReferenceSink {
 public:
@@ -1728,6 +1732,7 @@ public:
         planner_owned_ = false;
         planner_continuous_ = false;
         latent_active_ = false;
+        smpl_active_ = false;
         aux_releasing_ = false;
         aux_target_.clear();
         tool_attached_ = false;
@@ -1744,7 +1749,7 @@ public:
         }
         last_robot_quat_ = RobotQuaternion(robot);
         if (planner_) {
-            // Start of the crossfade when a latent reference is handed back.
+            // Start of the crossfade when a latent or a human pose is handed back.
             for (int joint = 0; joint < model_dof_count_; ++joint) {
                 measured_dof_pos_[joint] = static_cast<float>(robot.joint_pos[model_to_robot_[joint]]);
             }
@@ -1760,6 +1765,10 @@ public:
             policy.SetCustomArray(config_.encoder.observation_term,
                 latent_values_.data() + LatentRow(elapsed_s) * encoder_->Latent().size(),
                 static_cast<int>(encoder_->Latent().size()));
+            return;
+        }
+        if (smpl_active_) {
+            EncodeSmplWindow(robot, policy);
             return;
         }
         if (!interactive_) handoff_.Sample(PlaybackElapsed(elapsed_s),
@@ -1907,6 +1916,7 @@ private:
     static constexpr int kVrOrientationDim = 12;
     static constexpr int kSmplJointCount = 24;
     static constexpr int kWristPositionDim = 6;
+    static constexpr float kSmplModeId = 2.0F;
 
     void SetupPlanners(const rl_policy::PolicyExecutorConfig &policy_config) {
         if (!interactive_) {
@@ -1946,6 +1956,14 @@ private:
                 return FollowLatent(latent, start, replace, now);
             }, {{"space", config_.encoder.latent_space}, {"dim", std::to_string(config_.encoder.latent_dim)},
                 {"aux_dim", std::to_string(config_.auxiliary_joints.Count())}});
+        }
+        // The v1_1 layout encodes a human pose differently.
+        if (encoder_ && !heading_layout_ && config_.future_frames == motion_reference::SmplWindow::kFrames) {
+            smpl_joints_.reserve(motion_reference::SmplWindow::kPositionValues);
+            smpl_root_quat_.reserve(motion_reference::SmplWindow::kQuaternionValues);
+            Bind<motion_reference::SmplWindow>([this](const auto &window, double, bool replace, double now) {
+                return FollowSmplWindow(window, replace, now);
+            });
         }
         motion_planner::ReferenceSink &sink = *this;
         planner_ = std::make_unique<motion_planner::PlannerBinding>(config_.planners, sink);
@@ -2035,9 +2053,56 @@ private:
         }
         planner_continuous_ = true;
         latent_active_ = true;
+        smpl_active_ = false;
         aux_releasing_ = false;
         (void)elapsed_s;
         return {};
+    }
+
+    // The planner host has validated the window, and the type fixes its shape.
+    std::string FollowSmplWindow(const motion_reference::SmplWindow &window, bool replace, double elapsed_s) {
+        smpl_joints_.assign(window.joints.begin(), window.joints.end());
+        smpl_root_quat_.assign(window.root_quat.begin(), window.root_quat.end());
+        if (!replace || !smpl_active_) {
+            LeaveLatent(elapsed_s);
+            TakePlannerReference();
+            // Human joint positions cannot be blended with robot joints: the window takes over at once.
+            active_clip_index_ = default_clip_index_;
+            transition_active_ = false;
+            playback_active_ = false;
+            canceling_ = false;
+            interaction_transition_ = false;
+        }
+        planner_continuous_ = true;
+        smpl_active_ = true;
+        return {};
+    }
+
+    // Encoder input of the SMPL mode: joint positions as published, root orientations relative
+    // to the measured body. Every other field, the wrists included, is masked.
+    void EncodeSmplWindow(const robot_base::RobotData &robot, rl_policy::PolicyExecutor &policy) {
+        constexpr int kFrames = motion_reference::SmplWindow::kFrames;
+        std::vector<float> values(ReferenceObsDim(), 0.0F);
+        values[0] = kSmplModeId;
+        // The human pose and the wrists are the last fields of the layout.
+        auto out = values.end() - kFrames *
+            (kSmplJointCount * kPositionDim + kOrientationDim + kWristPositionDim);
+        out = std::copy(smpl_joints_.begin(), smpl_joints_.end(), out);
+        const Eigen::Quaternionf body_from_world = RobotQuaternion(robot).conjugate();
+        for (int frame = 0; frame < kFrames; ++frame) {
+            const float *quat = &smpl_root_quat_[frame * 4];
+            const Eigen::Matrix3f rotation =
+                (body_from_world * Eigen::Quaternionf(quat[0], quat[1], quat[2], quat[3]))
+                    .normalized()
+                    .toRotationMatrix();
+            for (int row = 0; row < 3; ++row) {
+                *out++ = rotation(row, 0);
+                *out++ = rotation(row, 1);
+            }
+        }
+        encoder_->Encode(values);
+        const auto &z = encoder_->Latent();
+        policy.SetCustomArray(config_.encoder.observation_term, z.data(), z.size());
     }
 
     void FollowStandby(double elapsed_s) override {
@@ -2049,9 +2114,9 @@ private:
     }
 
     // Where a crossfade starts: the kinematic reference in use, or the measured pose
-    // while a latent is followed.
+    // while a latent or a human pose is followed.
     SonicFrame TransitionSource(double elapsed_s) const {
-        if (!latent_active_) return CurrentReference(elapsed_s);
+        if (!latent_active_ && !smpl_active_) return CurrentReference(elapsed_s);
         SonicFrame measured;
         measured.dof_pos = measured_dof_pos_;
         measured.dof_vel.assign(model_dof_count_, 0.0F);
@@ -2059,9 +2124,10 @@ private:
         return measured;
     }
 
-    // Stops following the latent; auxiliary joints return to their default positions
-    // over the catalog transition.
+    // Stops following the latent or the human pose; auxiliary joints a latent moved return
+    // to their default positions over the catalog transition.
     void LeaveLatent(double elapsed_s) {
+        smpl_active_ = false;
         if (!latent_active_) return;
         latent_active_ = false;
         if (aux_target_.empty()) return;
@@ -2622,6 +2688,9 @@ private:
     double latent_start_s_ = 0.0;         // RL time of row 0.
     std::vector<float> latent_values_;    // Rows x latent dimension.
     std::vector<float> latent_aux_;       // Rows x auxiliary joints; empty without targets.
+    bool smpl_active_ = false;            // The encoder input comes from a planner's human pose window.
+    std::vector<float> smpl_joints_;      // Frames x joints x 3.
+    std::vector<float> smpl_root_quat_;   // Frames x wxyz.
     std::vector<float> measured_dof_pos_;  // Latest joint positions in model joint order.
     std::vector<double> aux_target_;      // Auxiliary targets of this step; empty: not commanded.
     std::vector<double> aux_release_source_;  // Targets when the latent was handed back.

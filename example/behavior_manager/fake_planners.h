@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * @file fake_planners.h
- * @brief Scripted planner types for tests: realtime trajectory, action choice and latent, and offline generation
+ * @brief Scripted planner types for tests: realtime trajectory, action choice, latent and human pose,
+ *     and offline generation
  */
 
 #ifndef FAKE_PLANNERS_H
@@ -21,6 +22,7 @@
 
 #include "motion_planner/motion_planner.h"
 #include "motion_planner/reference/latent.h"
+#include "motion_planner/reference/smpl_window.h"
 
 namespace fake_planners {
 
@@ -53,6 +55,7 @@ struct Script {
     std::atomic<bool> fail_update{false};
     std::atomic<bool> fail_generate{false};
     std::atomic<bool> invalid_output{false};
+    std::atomic<bool> finish{false};      // The human pose planner ends its run normally.
     std::atomic<bool> settled{true};      // Lets a realtime planner report Idle() on a zero command.
     std::atomic<bool> saw_cancel{false};  // An offline generation observed its cancel flag.
     std::atomic<float> generate_progress{0.0F};  // Reported by an offline generation when not zero.
@@ -69,7 +72,7 @@ struct Script {
     void Reset() {
         constructed = destroyed = started = stopped = generated = 0;
         load_delay_ms = generate_delay_ms = 0;
-        fail_load = fail_start = fail_update = fail_generate = invalid_output = false;
+        fail_load = fail_start = fail_update = fail_generate = invalid_output = finish = false;
         hold_start = false;
         settled = true;
         saw_cancel = false;
@@ -127,6 +130,27 @@ inline PlannerOutput ConstantLatent(int dim, int rows, float value, double start
     latent.aux_target_pos.assign(static_cast<std::size_t>(rows) * aux_dim, -value);
     if (GetScript().invalid_output) latent.values[0] = std::numeric_limits<float>::quiet_NaN();
     output.reference = motion_reference::Reference::Make(std::move(latent));
+    output.reference.start_time_s = start_time_s;
+    return output;
+}
+
+// Joint value i holds value + 0.001 * i; the root faces +y and pitches forward by 0.1 rad per frame.
+inline PlannerOutput ConstantSmplWindow(float value, double start_time_s) {
+    using motion_reference::SmplWindow;
+    PlannerOutput output;
+    SmplWindow window;
+    window.joints.resize(SmplWindow::kPositionValues);
+    for (std::size_t index = 0; index < window.joints.size(); ++index) {
+        window.joints[index] = value + 0.001F * static_cast<float>(index);
+    }
+    const float half = std::sqrt(0.5F);
+    for (int frame = 0; frame < SmplWindow::kFrames; ++frame) {
+        const float c = half * std::cos(0.05F * static_cast<float>(frame));
+        const float s = half * std::sin(0.05F * static_cast<float>(frame));
+        window.root_quat.insert(window.root_quat.end(), {c, -s, s, c});
+    }
+    if (GetScript().invalid_output) window.joints[0] = std::numeric_limits<float>::quiet_NaN();
+    output.reference = motion_reference::Reference::Make(std::move(window));
     output.reference.start_time_s = start_time_s;
     return output;
 }
@@ -276,6 +300,41 @@ private:
     std::shared_ptr<const PlannerOutput> output_;
 };
 
+// Human pose realtime planner: one window whose joint values start at 0.5 + vx, published
+// again only when the speed command changes.
+class SmplWindowPlanner final : public RealtimePlanner {
+public:
+    explicit SmplWindowPlanner(const PlannerContext &context) : loaded_(context) {}
+
+    void Start(const robot_base::RobotData &, double time_s) override {
+        ++GetScript().started;
+        vx_ = 0.0F;
+        Publish(time_s);
+    }
+
+    void Update(const PlannerInput &input) override {
+        if (input.command.vx == vx_) return;
+        vx_ = input.command.vx;
+        Publish(input.time_s);
+    }
+
+    std::string Finished() const override { return GetScript().finish ? "finished by itself" : ""; }
+    std::shared_ptr<const PlannerOutput> Output() override { return output_; }
+    void Stop() override {
+        ++GetScript().stopped;
+        output_.reset();
+    }
+
+private:
+    void Publish(double time_s) {
+        output_ = std::make_shared<PlannerOutput>(ConstantSmplWindow(0.5F + vx_, time_s));
+    }
+
+    Loaded loaded_;
+    float vx_ = 0.0F;
+    std::shared_ptr<const PlannerOutput> output_;
+};
+
 // Offline planner: the argument "action:<name>" selects a catalog action, "latent" returns
 // a latent, anything else produces a 26-frame (0.5 s) trajectory holding 0.7.
 class GeneratorPlanner final : public OfflinePlanner {
@@ -330,6 +389,10 @@ inline void Register() {
         RegisterPlannerType("fake_latent", {Category::REALTIME, Kind::MODEL,
             [](const PlannerContext &context) -> std::unique_ptr<Planner> {
                 return std::make_unique<LatentPlanner>(context);
+            }});
+        RegisterPlannerType("fake_smpl_window", {Category::REALTIME, Kind::MODEL,
+            [](const PlannerContext &context) -> std::unique_ptr<Planner> {
+                return std::make_unique<SmplWindowPlanner>(context);
             }});
         RegisterPlannerType("fake_generator", {Category::OFFLINE, Kind::MODEL,
             [](const PlannerContext &context) -> std::unique_ptr<Planner> {
