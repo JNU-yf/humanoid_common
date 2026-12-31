@@ -424,7 +424,9 @@ private:
         } catch (const std::invalid_argument &) {
             return reject("INVALID_GRIPPER_COMMAND");
         }
-        if (!ArmsSlowEnough() || !ArmsClearOfBody()) return false;
+        // The policy has every joint while waiting, so there is nothing to hand back.
+        if (!ArmsSlowEnough() || !ArmsClearOfBody())
+            return Elapsed() > stage_.budget.Limit() ? reject("PHASE_TIMEOUT") : false;
         command_ = seed.target_pos;
         for (int i = kFirstUpperJoint; i < kJointCount; ++i) command_[i] = JointPosition(i);
         rest_time_ = -1.;

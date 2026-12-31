@@ -548,6 +548,36 @@ void TestTakeoverWaitsForTurningPoint(Scene *scene) {
     speed = 0.;
 }
 
+// Shoulders that swing inwards in turn never leave a moment for the takeover.
+void TestTakeoverTimesOut(Scene *scene) {
+    const auto roll = [scene](int joint) -> double & {
+        return scene->data->qpos[
+            scene->model->jnt_qposadr[scene->model->actuator_trnid[2 * joint]]];
+    };
+    MujocoVisualGrasp grasp(Config{}, scene->model, NoFrame);
+    const auto seed = Seed();
+    robot_base::ControlCmd output;
+    double time = 0.;
+    const auto step = [&] {
+        const bool left = std::fmod(time, .4) < .2;
+        roll(15) = kStand[15] - (left ? .12 : 0.);
+        roll(22) = kStand[22] + (left ? 0. : .12);
+        grasp.Update(time, seed, scene->data, &output);
+        // The policy keeps every joint, also when the task gives up.
+        assert(grasp.TakeoverMask() == 0 && output.target_pos == seed.target_pos);
+        time += .01;
+    };
+    while (time < 3.) step();
+    const double begin = time;
+    assert(grasp.Start(time));
+    while (grasp.Running() && time < begin + 30.) step();
+    assert(!grasp.Running() && std::abs(time - begin - Config{}.phase_timeout_s) < .1);
+    assert(grasp.GetStatus().phase == Phase::ABORT);
+    assert(grasp.GetStatus().reason == "PHASE_TIMEOUT");
+    roll(15) = kStand[15];
+    roll(22) = kStand[22];
+}
+
 // The hand passes close to the hip at the inner end of a swing.
 void TestTakeoverAwayFromTheBody(Scene *scene) {
     auto *d = scene->data;
@@ -675,6 +705,7 @@ int main(int argc, char **argv) {
     TestArmGains(&scene);
     TestSwingingArmsSettleFirst(&scene);
     TestTakeoverWaitsForTurningPoint(&scene);
+    TestTakeoverTimesOut(&scene);
     TestTakeoverAwayFromTheBody(&scene);
     TestGripperStartsAtAppliedTarget(&scene);
     TestInvalidEntryLeavesRobotAlone(&scene);
