@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdio>
 #include <filesystem>  // NOLINT(build/c++17)
 #include <fstream>
 #include <functional>
@@ -90,6 +91,20 @@ public:
         driver_.reset();
         std::error_code error;
         fs::remove_all(directory_, error);
+    }
+
+    std::string StatusLine(const std::string &tui) {
+        const std::unique_ptr<std::FILE, int (*)(std::FILE *)> reader(
+            popen((tui + " --connection " + connection_ + " --status").c_str(), "r"), &pclose);
+        Require(reader && fcntl(fileno(reader.get()), F_SETFL, O_NONBLOCK) == 0, "cannot query the status");
+        std::string line;
+        Until([&] {
+            char buffer[512];
+            const ssize_t count = read(fileno(reader.get()), buffer, sizeof(buffer));
+            if (count > 0) line.append(buffer, static_cast<std::size_t>(count));
+            return line.find('\n') != std::string::npos;
+        });
+        return line;
     }
 
     void Start(const char *binary, const char *tui) {
@@ -251,6 +266,18 @@ void Run(const char *binary, const char *tui) {
     test.Select("missing", "pj\n");
     test.Keys("f");
     test.Until([&] { return test.command.key == -1 && test.command.switch_policy.empty(); });
+
+    // Scripts tell two runs of the same planner apart by the number of the request.
+    Require(test.StatusLine(tui).find("planner") == std::string::npos, "an idle planner is reported");
+    test.status.planner.planner = "walk";
+    test.status.planner.phase = robot_base::PlannerStatus::Phase::WARMING;
+    for (const uint64_t request : {7, 9}) {
+        test.status.planner.sequence = request;
+        for (int i = 0; i < 20; ++i) test.Pump();
+        const std::string line = test.StatusLine(tui);
+        Require(line.find(" planner=walk:WARMING planner_request=" + std::to_string(request)) != std::string::npos,
+            "the status line does not name the planner request: " + line);
+    }
 }
 }  // namespace
 

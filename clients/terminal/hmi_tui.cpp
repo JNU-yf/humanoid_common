@@ -312,7 +312,10 @@ int main(int argc, char *argv[]) {
             std::printf("robot=%s state=%s online=%d zero_ready=%d owner=%s", client.RobotName().c_str(),
                 s.state.c_str(), s.online, s.zero_ready, s.owner.c_str());
             if (!s.trajectory_enabled) std::printf(" policy=%s", s.policy.c_str());
-            if (s.planner.phase != "IDLE") std::printf(" planner=%s:%s", s.planner.name.c_str(), s.planner.phase.c_str());
+            if (s.planner.phase != "IDLE") {
+                std::printf(" planner=%s:%s planner_request=%s", s.planner.name.c_str(), s.planner.phase.c_str(),
+                    std::to_string(s.planner.sequence).c_str());
+            }
             std::puts("");
             return 0;
         }
