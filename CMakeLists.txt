@@ -929,6 +929,12 @@ if(BUILD_RL)
 
     if(BUILD_TESTS)
         add_test(NAME policy_adapter COMMAND test_policy_adapter)
+        add_executable(test_sonic_takeover example/behavior_manager/test_sonic_takeover.cpp)
+        target_include_directories(test_sonic_takeover PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/behavior_manager)
+        target_link_libraries(test_sonic_takeover PRIVATE behavior_manager robot_base)
+        add_test(NAME sonic_takeover COMMAND test_sonic_takeover)
         add_executable(test_motion_planner example/behavior_manager/test_motion_planner.cpp)
         target_include_directories(test_motion_planner PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include
