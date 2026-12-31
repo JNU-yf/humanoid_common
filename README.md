@@ -715,7 +715,7 @@ vla_runtime <config.yaml> --replay chunks.npz --replay-latency 400   # 回放记
 构建由 `HUMANOID_ENABLE_BRAIN` 控制，不依赖感知模块。
 
 ```text
-PICO 头显 ─┬─ TCP 63901（--listen，限仿真）─────────┐
+PICO 头显 ─┬─ TCP 63901（--listen）─────────────────┐
            └─ XRoboToolkit 服务 ─ 厂商 SDK（默认）─┴──► pico_runtime
                                                                   │  ▲
                                                      人体姿态窗口 │  │ 机器人状态
