@@ -279,6 +279,38 @@ void TestRequests(Scene *scene) {
     assert(answered(0, false, "", "") && requests.GetAnswer().phase == Answer::IDLE);
 }
 
+// A camera that stopped with an error must not end the driver. Without it the task goes
+// back to the policy, like without images.
+void TestCameraFailure(Scene *scene) {
+    bool failed = false;
+    MujocoVisualGrasp grasp(Config{}, scene->model,
+        [&](std::uint64_t, perception::RgbdFrame *) -> bool {
+            if (failed) throw std::runtime_error("the camera stopped after an error");
+            return false;
+        });
+    robot_base::ControlCmd output;
+    const auto seed = Seed();
+    double time = 1.;
+    for (bool cancelled : {false, true}) {
+        failed = false;
+        assert(grasp.Start(time));
+        for (; grasp.GetStatus().phase != Phase::OBSERVE; time += .01)
+            grasp.Update(time, seed, scene->data, &output);
+        failed = true;
+        const double begin = time;
+        for (; grasp.GetStatus().phase == Phase::OBSERVE; time += .01) {
+            assert(time < begin + 2.);
+            if (cancelled) grasp.Cancel();
+            grasp.Update(time, seed, scene->data, &output);
+        }
+        assert(grasp.GetStatus().phase == Phase::HAND_BACK);
+        HandsBack(&grasp, scene, seed, &time);
+        assert(grasp.GetStatus().phase == (cancelled ? Phase::DONE : Phase::ABORT));
+        assert(grasp.GetStatus().reason == (cancelled ? "" : "CAMERA_FAILED"));
+        time += 1.;
+    }
+}
+
 // Until the takeover the policy has every joint, so a cancel ends the task at once.
 void TestCancelBeforeTakeover(Scene *scene) {
     constexpr int kLeftRoll = 15;
@@ -572,6 +604,7 @@ int main(int argc, char **argv) {
     TestTakeover(&scene);
     TestCancelAndRepeat(&scene);
     TestRequests(&scene);
+    TestCameraFailure(&scene);
     TestCancelBeforeTakeover(&scene);
     TestArmGains(&scene);
     TestSwingingArmsSettleFirst(&scene);

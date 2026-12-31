@@ -219,7 +219,7 @@ public:
         for (auto &side : sides_) side.planner->Cancel();
         status_ = Status{};
         running_ = false;
-        cancel_requested_ = withdrawing_ = false;
+        cancel_requested_ = withdrawing_ = camera_failed_ = false;
         failed_phase_ = Phase::IDLE;
         active_ = 0;
         sorting_ = SortingTask{};
@@ -585,7 +585,7 @@ private:
         if (!CheckMeasuredState()) return;
         if (cancel) ApplyCancel();
         if (status_.phase == Phase::ABORT || status_.phase == Phase::HAND_BACK) return;
-        now_.fresh = status_.phase != Phase::SETTLE && frames_(sequence_, &frame_);
+        now_.fresh = status_.phase != Phase::SETTLE && NextFrame();
         if (now_.fresh) ProcessFrame();
         if (!CheckSupervision()) return;
         switch (status_.phase) {
@@ -721,6 +721,17 @@ private:
         return true;
     }
 
+    // The camera throws once its rendering has stopped after an error. Phases that need no
+    // image still finish, and the others fail in CheckSupervision.
+    bool NextFrame() {
+        if (camera_failed_) return false;
+        try {
+            return frames_(sequence_, &frame_);
+        } catch (const std::exception &) {
+            camera_failed_ = true;
+            return false;
+        }
+    }
     void ProcessFrame() {
         const auto &item = Item();
         const auto view = DepthView(frame_, config_.min_depth_m);
@@ -803,8 +814,8 @@ private:
         const double age = phase == Phase::OBSERVE ? ObservationAge(now_.time, c.image_time) :
             status_.target_valid ? status_.target_age_s : Status::kNever;
         const bool fresh_camera = age <= CameraAgeLimit(phase, config_);
-        if (RequiresFreshCamera(phase) && !fresh_camera && Elapsed() > 1.)
-            return Fail("CAMERA_STREAM_STALE");
+        if (RequiresFreshCamera(phase) && !fresh_camera && (camera_failed_ || Elapsed() > 1.))
+            return Fail(camera_failed_ ? "CAMERA_FAILED" : "CAMERA_STREAM_STALE");
         if (Elapsed() > stage_.budget.Limit())
             return Fail("PHASE_TIMEOUT");
         const bool lost = IsCarrying(phase) && !status_.bilateral_contact;
@@ -1716,6 +1727,7 @@ private:
     std::uint64_t plan_id_ = 0;
     int stale_plans_ = 0;
     bool have_path_ = false;
+    bool camera_failed_ = false;
     std::string hold_reason_;
 
     ObjectCycle cycle_;
