@@ -241,21 +241,14 @@ public:
         };
         read("action", &action_);
         read("camera", &camera_);
+        // The task and its planners keep the model that is loaded at the start.
+        if (yaml.Contains("simulation.mujoco.scene_files[0]"))
+            throw std::runtime_error("visual_grasp cannot switch scenes, remove simulation.mujoco.scene_files");
         const auto cameras = perception::LoadSimCameras(yaml);
         if (std::none_of(cameras.begin(), cameras.end(),
                 [this](const auto &camera) { return camera.name == camera_ && camera.depth; }))
             throw std::runtime_error("visual_grasp needs a camera named " + camera_ +
                 " with depth: true in simulation.mujoco.cameras");
-    }
-    // The previous model may be released after this call.
-    void SceneChanged() {
-        task_.reset();
-        mask_ = 0;
-        data_ = nullptr;
-        // The handled sequence stays, so that a request in flight cannot start the task again.
-        const auto handled = report_.sequence;
-        ClearRequest();
-        report_.sequence = handled;
     }
     // The first draw uploads the scene, so the state stream starts after it.
     bool Ready() const { return ready_; }
@@ -579,12 +572,7 @@ public:
         }
 #ifdef HAS_SIM_DEPTH
         inputs_ = std::make_unique<SceneInputs>(yaml_path);
-        simulator_->SetSceneChangedCallback([this](const auto &path) {
-#ifdef HAS_VISUAL_GRASP
-            if (grasp_) grasp_->SceneChanged();
-#endif
-            inputs_->Switch(path);
-        });
+        simulator_->SetSceneChangedCallback([this](const auto &path) { inputs_->Switch(path); });
 #else
         if (yaml_file.Contains("simulation.mujoco.cameras") || yaml_file.Contains("simulation.mujoco.depth_endpoint") ||
             yaml_file.Contains("simulation.mujoco.additional_depth_streams") ||
@@ -737,9 +725,7 @@ public:
     }
 #ifdef HAS_VISUAL_GRASP
     // The planner threads read the simulator's model, which is destroyed first.
-    ~MujocoBackend() override {
-        if (grasp_) grasp_->SceneChanged();
-    }
+    ~MujocoBackend() override { grasp_.reset(); }
 #endif
 
 private:
