@@ -302,6 +302,7 @@ public:
             requests_.Report(*task_);
         }
         mask_ = task_->TakeoverMask();
+        // The pose that the arms hold. The offset below only balances their weight and the payload.
         applied_ = effective.target_pos;
         // The simulator only takes PD targets. An offset of torque / kp adds the same torque.
         for (std::size_t i = 0; i < effective.target_torque.size(); ++i) {

@@ -133,7 +133,7 @@ struct RobotStatePacket {
     double aux_joint_pos[kMaxAux] = {0.0};
     double aux_joint_vel[kMaxAux] = {0.0};
     uint64_t external_joint_mask = 0;  ///< 执行端接管的关节，按位表示；0 表示没有接管
-    double applied_target_pos[kMaxDof] = {0.0};  ///< 接管时实际下发的关节目标
+    double applied_target_pos[kMaxDof] = {0.0};  ///< 接管时下发的关节目标，不含前馈力矩的位置偏移
     uint64_t task_sequence = 0;  ///< 执行端任务状态，对应 robot_base::RobotData::task
     uint8_t task_request_accepted = 0;
     uint8_t task_phase = 0;
