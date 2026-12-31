@@ -1071,7 +1071,7 @@ TUI、Web、Android 共用此目录，不需要为机型编写新界面。
 - 常规 MuJoCo 启动在进入 `RL` 时取消悬挂，进入 `POWER_OFF` 或 `DAMP` 时启用悬挂。
 - MuJoCo 可配置 `simulation.mujoco.visual_grasp.enabled: true` 启用双臂抓放任务。进入 RL 后由操作端
   选择动作触发，driver 先等双臂从站立摆动中静止下来，
-  再用头部相机找到红、蓝两个方块，左右臂依次抓取并放入同色托盘，放完后双臂收回，
+  再用头部相机找到红、蓝两个方块，左右臂依次抓取并放入各自一侧的托盘（红块对应绿色标记，蓝块对应青色标记），放完后双臂收回，
   头部和双臂平滑交还给策略。触发、取消和适用策略的配置见 `src/behavior_manager/README.md` 的“由 driver 执行的动作”。
   任务期间头部和双臂由 driver 控制，腿部仍由策略控制，`RobotState.external_joint_mask` 会标出被接管的关节。
   - 编译需要 `-DHUMANOID_ENABLE_VISUAL_GRASP=ON`（默认 OFF，仅 x86）、OMPL 和 ProxSuite。
