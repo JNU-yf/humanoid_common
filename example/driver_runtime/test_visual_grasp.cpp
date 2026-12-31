@@ -223,6 +223,38 @@ void TestCancelAndRepeat(Scene *scene) {
     }
 }
 
+// Until the takeover the policy has every joint, so a cancel ends the task at once.
+void TestCancelBeforeTakeover(Scene *scene) {
+    constexpr int kLeftRoll = 15;
+    double &speed = scene->data->qvel[
+        scene->model->jnt_dofadr[scene->model->actuator_trnid[2 * kLeftRoll]]];
+    MujocoVisualGrasp grasp(Config{}, scene->model, NoFrame);
+    robot_base::ControlCmd output;
+    const auto seed = Seed();
+    double time = 1.;
+    // The arms still move too fast at the cancel, or they have just become slow enough.
+    for (double last_speed : {50., 0.}) {
+        speed = 50.;
+        assert(grasp.Start(time));
+        for (int i = 0; i < 50; ++i, time += .01) {
+            grasp.Update(time, seed, scene->data, &output);
+            assert(grasp.Running() && grasp.TakeoverMask() == 0);
+        }
+        speed = last_speed;
+        grasp.Cancel();
+        for (int i = 0; i < 3; ++i, time += .01) {
+            grasp.Update(time, seed, scene->data, &output);
+            assert(!grasp.Running() && grasp.TakeoverMask() == 0);
+            assert(output.target_pos == seed.target_pos && grasp.GetAuxiliaryTargetPos().empty());
+            assert(grasp.GetStatus().phase == Phase::DONE && grasp.GetStatus().cancelled);
+            assert(grasp.GetStatus().reason.empty());
+        }
+    }
+    assert(grasp.Start(time));  // the next start is not affected
+    grasp.Update(time, seed, scene->data, &output);
+    assert(grasp.TakeoverMask() == kUpperBody);
+}
+
 // The task may hold the arms stiffer than the policy does. The gains never jump.
 void TestArmGains(Scene *scene) {
     Config config;
@@ -483,6 +515,7 @@ int main(int argc, char **argv) {
     TestRejectsUnsuitableScene(&scene);
     TestTakeover(&scene);
     TestCancelAndRepeat(&scene);
+    TestCancelBeforeTakeover(&scene);
     TestArmGains(&scene);
     TestSwingingArmsSettleFirst(&scene);
     TestTakeoverWaitsForTurningPoint(&scene);

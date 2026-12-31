@@ -263,7 +263,15 @@ public:
         now_.seed = &seed;
         if (command_.empty()) AverageRestPose();
         if (!running_) return;
-        if (command_.empty() && !TakeOver(seed)) return;
+        if (command_.empty()) {
+            // The policy still has every joint, so there is nothing to withdraw.
+            if (std::exchange(cancel_requested_, false)) {
+                status_.cancelled = true;
+                EndTask(Phase::DONE);
+                return;
+            }
+            if (!TakeOver(seed)) return;
+        }
         const int assigned = sorting_.AssignedArm() == std::string(kSideName[0]) ? 0 : 1;
         if (assigned != active_ && status_.phase == Phase::OBSERVE) SwitchArm(assigned);
         status_.active_arm = Active().name;

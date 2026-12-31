@@ -45,9 +45,10 @@ public:
     void Reset();
     // Starts the task from the beginning. False while one is running.
     bool Start(double time);
-    // Ends the task early. An empty hand withdraws. A held object is placed first,
-    // and the next one is left alone. After an abort this withdraws an empty hand,
-    // while a held object stays held. Repeated calls are harmless.
+    // Ends the task early, at once while the policy still has the arms. An empty hand
+    // withdraws. A held object is placed first, and the next one is left alone. After an
+    // abort this withdraws an empty hand, while a held object stays held. Repeated calls
+    // are harmless.
     void Cancel();
     // Call on every physics step while the RL policy is active. The output is the
     // seed with the upper body targets replaced while a task is running.
