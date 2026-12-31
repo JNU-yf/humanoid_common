@@ -55,7 +55,8 @@ void ValidateConfig(const Config &c) {
     Require(c.arm_kd.size() == c.arm_kp.size(), "arm_kd");
     for (double gain : c.arm_kp) Require(Positive(gain), "arm_kp");
     for (double gain : c.arm_kd) Require(Positive(gain), "arm_kd");
-    Require(Positive(c.joint_speed_rad_s), "joint_speed_rad_s");
+    Require(Positive(c.joint_speed_rad_s) && c.joint_speed_rad_s <= kMaxJointSpeedRadS,
+        "joint_speed_rad_s");
     Require(Within(c.clear_table_speed_rad_s, .08, .2), "clear_table_speed_rad_s");
     Require(Within(c.cruise_accel_rad_s2, 0., .6), "cruise_accel_rad_s2");
     Require(Within(c.approach_step_m, kLastApproachStepM, .08), "approach_step_m");

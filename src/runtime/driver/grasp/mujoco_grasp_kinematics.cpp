@@ -15,6 +15,7 @@
 #include <stdexcept>
 
 #include "arm_tracking_qp.h"
+#include "grasp_policy.h"
 
 namespace visual_grasp {
 namespace {
@@ -598,7 +599,7 @@ PoseSolution ArmPoseServo::StepQp(ArmKinematics &arm, const mjData *data, const 
     out.joints = command;
     out.failure = "INVALID_SERVO_REQUEST";
     if (!std::isfinite(dt) || dt <= 0. || dt > .05 || !std::isfinite(speed) || speed <= 0. ||
-        speed > .35)
+        speed > kMaxJointSpeedRadS)
         return out;
     const auto bounded = [speed](double v) {
         return std::isfinite(v) && std::abs(v) <= speed + 1e-8;

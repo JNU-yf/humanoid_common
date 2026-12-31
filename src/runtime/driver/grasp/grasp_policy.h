@@ -95,6 +95,8 @@ struct Config {
     double route_planner_timeout_s = 3.;
 };
 
+// The arm servo refuses a faster request [rad/s].
+constexpr double kMaxJointSpeedRadS = .35;
 /** @throws std::invalid_argument on the first field that is out of range */
 void ValidateConfig(const Config &config);
 

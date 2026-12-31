@@ -56,7 +56,8 @@ void TestConfig() {
         {&Config::align_target_age_limit_s, {.3}, {0.}},
         {&Config::image_center_tolerance_px, {4.}, {0.}},
         {&Config::head_align_gain, {1.}, {0.}},
-        {&Config::joint_speed_rad_s, {.2}, {0.}},
+        // The servo refuses a faster request.
+        {&Config::joint_speed_rad_s, {.2, .35}, {0., .351}},
         {&Config::clear_table_speed_rad_s, {.08}, {.079, .201}},
         {&Config::cruise_accel_rad_s2, {0., .6}, {-.1, .61}},
         {&Config::approach_step_m, {.025, .08}, {.024, .081}},
