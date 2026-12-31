@@ -1741,4 +1741,61 @@ const std::vector<double> &MujocoVisualGrasp::GetAuxiliaryTargetPos() const {
     return impl_->GripperTargets();
 }
 
+void GraspRequests::Reset() {
+    answer_ = {};
+    detail_.clear();
+    requested_ = false;
+}
+
+void GraspRequests::Handle(double time, const robot_base::InteractionRequest &request,
+    MujocoVisualGrasp *task) {
+    using Operation = robot_base::InteractionRequest::Operation;
+    using Answer = robot_base::InteractionStatus::Phase;
+    if (request.operation == Operation::NONE) {
+        if (task->Running() && requested_) task->Cancel();
+        requested_ = false;
+        return;
+    }
+    if (request.sequence == answer_.sequence) return;
+    if (request.operation == Operation::CANCEL) {
+        // The controller stops asking once it has seen a result. A cancel after that belongs
+        // to a start that never arrived, and the old result is not its answer.
+        if (!requested_ && !task->Running()) Reset();
+        requested_ = true;
+        answer_.sequence = request.sequence;
+        answer_.request_accepted = true;
+        task->Cancel();
+        return;
+    }
+    if (task->Running()) return;  // the previous task has to end first
+    requested_ = true;
+    answer_ = {request.sequence, true, Answer::BLEND_IN, 0.f, request.action};
+    detail_.clear();
+    if (request.action != action_) {
+        answer_.request_accepted = false;
+        answer_.phase = Answer::REJECTED;
+        detail_ = "the driver has no such task";
+        return;
+    }
+    task->Start(time);
+}
+
+void GraspRequests::Report(const MujocoVisualGrasp &task) {
+    using Answer = robot_base::InteractionStatus::Phase;
+    if (answer_.phase == Answer::IDLE || answer_.phase == Answer::FINISHED ||
+        answer_.phase == Answer::REJECTED)
+        return;
+    const auto &s = task.GetStatus();
+    detail_ = s.reason;
+    answer_.progress = std::clamp(s.completed / static_cast<float>(SortingTask::kCount), 0.f, 1.f);
+    if (!task.Running())
+        answer_.phase = s.phase == Phase::DONE ? Answer::FINISHED : Answer::REJECTED;
+    else if (s.phase == Phase::ABORT)
+        answer_.phase = Answer::HOLDING;
+    else if (s.cancelled || s.phase == Phase::HAND_BACK)
+        answer_.phase = Answer::BLEND_OUT;
+    else
+        answer_.phase = Answer::PLAYING;
+}
+
 }  // namespace visual_grasp

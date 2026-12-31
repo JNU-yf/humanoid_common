@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "grasp_policy.h"
@@ -70,6 +72,29 @@ public:
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;
+};
+
+// Passes the request that every command repeats to the task and reports how the task
+// goes. The driver only sees the newest command, so any request can be missed. Physics
+// thread only.
+class GraspRequests {
+public:
+    explicit GraspRequests(std::string action) : action_(std::move(action)) {}
+
+    // Forgets the last request and its answer, for leaving RL.
+    void Reset();
+    // Handles each sequence once. A running task ends early when it is no longer requested.
+    void Handle(double time, const robot_base::InteractionRequest &request, MujocoVisualGrasp *task);
+    // Call after every update of the task.
+    void Report(const MujocoVisualGrasp &task);
+    // Answer to the last handled request. The detail tells why the task failed.
+    const robot_base::InteractionStatus &GetAnswer() const { return answer_; }
+    const std::string &GetDetail() const { return detail_; }
+
+private:
+    std::string action_, detail_;
+    robot_base::InteractionStatus answer_;
+    bool requested_ = false;  // the controller still asks for the task
 };
 
 }  // namespace visual_grasp

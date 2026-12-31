@@ -231,16 +231,10 @@ private:
 // reads one of the scene cameras.
 class GraspTask {
 public:
-    GraspTask(const robot_base::YamlFile &yaml, SceneInputs &inputs) : config_(LoadConfig(yaml)), inputs_(inputs) {
+    GraspTask(const robot_base::YamlFile &yaml, SceneInputs &inputs)
+        : config_(LoadConfig(yaml)), inputs_(inputs), camera_(LoadName(yaml, "camera", "ego_view")),
+            requests_(LoadName(yaml, "action", "pick_place")) {
         visual_grasp::ValidateConfig(config_);
-        const auto read = [&](const std::string &name, std::string *value) {
-            const std::string key = "simulation.mujoco.visual_grasp." + name;
-            const auto loaded = yaml.Read<std::string>(key);
-            if (loaded) *value = *loaded;
-            if (value->empty() || (!loaded && yaml.Contains(key))) throw std::runtime_error("invalid value of " + key);
-        };
-        read("action", &action_);
-        read("camera", &camera_);
         // The task and its planners keep the model that is loaded at the start.
         if (yaml.Contains("simulation.mujoco.scene_files[0]"))
             throw std::runtime_error("visual_grasp cannot switch scenes, remove simulation.mujoco.scene_files");
@@ -267,8 +261,8 @@ public:
     void UpdateState(robot_base::RobotData *state) const {
         state->external_joint_mask = mask_;
         if (mask_) state->applied_target_pos = applied_;
-        state->task = report_;
-        state->task_detail = detail_;
+        state->task = requests_.GetAnswer();
+        state->task_detail = requests_.GetDetail();
     }
     // The controller latches a fault when states stop for longer than its timeout. The thread
     // CPU time tells a slow computation from a thread that was waiting for a core.
@@ -293,19 +287,19 @@ public:
         const bool rl = command.mode == robot_base::ControlMode::RL;
         if (command.mode != mode_) {
             task_->Reset();
-            ClearRequest();
+            requests_.Reset();
             mode_ = command.mode;
         }
         auto effective = command;
         if (rl) {
-            HandleRequest(time, command.task);
+            requests_.Handle(time, command.task, task_.get());
             const auto begin = std::chrono::steady_clock::now();
             task_->Update(time, command, data_, &effective);
             update_ms_ += std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - begin).count();
             if (!task_->GetAuxiliaryTargetPos().empty()) effective.aux_target_pos = task_->GetAuxiliaryTargetPos();
             Record(time);
-            Report();
+            requests_.Report(*task_);
         }
         mask_ = task_->TakeoverMask();
         applied_ = effective.target_pos;
@@ -320,60 +314,12 @@ public:
     }
 
 private:
-    using Request = robot_base::InteractionRequest;
-    using Answer = robot_base::InteractionStatus;
-
-    void ClearRequest() {
-        report_ = {};
-        detail_.clear();
-        requested_ = false;
+    static std::string LoadName(const robot_base::YamlFile &yaml, const std::string &name, const char *fallback) {
+        const std::string key = "simulation.mujoco.visual_grasp." + name;
+        const auto value = yaml.Read<std::string>(key);
+        if (value ? value->empty() : yaml.Contains(key)) throw std::runtime_error("invalid value of " + key);
+        return value.value_or(fallback);
     }
-    // The request is repeated in every command, so each sequence is handled once. A running
-    // task ends early when the controller no longer asks for it.
-    void HandleRequest(double time, const Request &request) {
-        if (request.operation == Request::Operation::NONE) {
-            if (task_->Running() && requested_) task_->Cancel();
-            requested_ = false;
-            return;
-        }
-        if (request.sequence == report_.sequence) return;
-        if (request.operation == Request::Operation::CANCEL) {
-            requested_ = true;
-            report_.sequence = request.sequence;
-            report_.request_accepted = true;
-            task_->Cancel();
-            return;
-        }
-        if (task_->Running()) return;  // the previous task has to end first
-        requested_ = true;
-        report_ = {request.sequence, true, Answer::Phase::BLEND_IN, 0.0f, request.action};
-        detail_.clear();
-        if (request.action != action_) {
-            report_.request_accepted = false;
-            report_.phase = Answer::Phase::REJECTED;
-            detail_ = "the driver has no such task";
-            return;
-        }
-        task_->Start(time);
-    }
-    void Report() {
-        using Phase = visual_grasp::Phase;
-        if (report_.action != action_ || report_.phase == Answer::Phase::REJECTED ||
-            report_.phase == Answer::Phase::FINISHED || report_.phase == Answer::Phase::IDLE)
-            return;
-        const auto &s = task_->GetStatus();
-        detail_ = s.reason;
-        report_.progress = std::clamp(s.completed / 2.0f, 0.0f, 1.0f);
-        if (!task_->Running())
-            report_.phase = s.phase == Phase::DONE ? Answer::Phase::FINISHED : Answer::Phase::REJECTED;
-        else if (s.phase == Phase::ABORT)
-            report_.phase = Answer::Phase::HOLDING;
-        else if (s.cancelled || s.phase == Phase::HAND_BACK)
-            report_.phase = Answer::Phase::BLEND_OUT;
-        else
-            report_.phase = Answer::Phase::PLAYING;
-    }
-
     static visual_grasp::Config LoadConfig(const robot_base::YamlFile &yaml) {
         visual_grasp::Config config;
         const std::string root = "simulation.mujoco.visual_grasp.";
@@ -489,11 +435,9 @@ private:
 
     visual_grasp::Config config_;
     SceneInputs &inputs_;
-    std::string action_ = "pick_place", camera_ = "ego_view";
+    std::string camera_;
     bool ready_ = false;
-    robot_base::InteractionStatus report_;  // answer to the last handled request
-    std::string detail_;
-    bool requested_ = false;  // the controller still asks for the task
+    visual_grasp::GraspRequests requests_;
     std::unique_ptr<visual_grasp::MujocoVisualGrasp> task_;
     const mjData *data_ = nullptr;
     robot_base::ControlMode mode_ = robot_base::ControlMode::POWER_OFF;

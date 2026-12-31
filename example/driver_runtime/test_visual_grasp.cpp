@@ -223,6 +223,62 @@ void TestCancelAndRepeat(Scene *scene) {
     }
 }
 
+void TestRequests(Scene *scene) {
+    using Operation = robot_base::InteractionRequest::Operation;
+    using Answer = robot_base::InteractionStatus::Phase;
+    MujocoVisualGrasp grasp(Config{}, scene->model, NoFrame);
+    GraspRequests requests("pick_place");
+    robot_base::ControlCmd output;
+    const auto seed = Seed();
+    double time = 1.;
+    const auto send = [&](Operation operation, std::uint64_t sequence, const char *action) {
+        requests.Handle(time, {sequence, operation, action}, &grasp);
+        grasp.Update(time, seed, scene->data, &output);
+        requests.Report(grasp);
+        time += .01;
+        assert(time < 30.);
+        return requests.GetAnswer().phase;
+    };
+    const auto start = [&](std::uint64_t sequence, const char *action = "pick_place") {
+        return send(Operation::START, sequence, action);
+    };
+    const auto cancel = [&](std::uint64_t sequence) { return send(Operation::CANCEL, sequence, ""); };
+    const auto none = [&] { return send(Operation::NONE, 0, ""); };
+    const auto answered = [&](std::uint64_t sequence, bool accepted, const std::string &action,
+        const std::string &detail) {
+        const auto &answer = requests.GetAnswer();
+        return answer.sequence == sequence && answer.request_accepted == accepted &&
+            answer.action == action && requests.GetDetail() == detail;
+    };
+
+    assert(start(11, "wave") == Answer::REJECTED && !grasp.Running());
+    assert(answered(11, false, "wave", "the driver has no such task"));
+    assert(none() == Answer::REJECTED);
+    // The start 12 is missed. Its cancel must not repeat the result of the previous task.
+    assert(cancel(13) == Answer::IDLE && answered(13, true, "", ""));
+    assert(none() == Answer::IDLE);
+
+    for (int i = 0; i < 20; ++i)
+        assert(start(14) == Answer::PLAYING && answered(14, true, "pick_place", ""));
+    // Without a request the task withdraws. It is not idle before it has ended.
+    assert(none() == Answer::BLEND_OUT);
+    while (cancel(15) == Answer::BLEND_OUT)
+        assert(grasp.Running() && answered(15, true, "pick_place", ""));
+    assert(cancel(15) == Answer::FINISHED && answered(15, true, "pick_place", ""));
+    assert(none() == Answer::FINISHED);
+    assert(cancel(17) == Answer::IDLE && answered(17, true, "", ""));
+    assert(none() == Answer::IDLE);
+
+    // The task fails by itself while the controller still asks for it, so a cancel that
+    // crosses the result keeps it. A repeated start does not begin again.
+    while (start(18) != Answer::REJECTED) {}
+    assert(start(18) == Answer::REJECTED && !grasp.Running());
+    assert(answered(18, true, "pick_place", "CAMERA_STREAM_STALE"));
+    assert(cancel(19) == Answer::REJECTED && answered(19, true, "pick_place", "CAMERA_STREAM_STALE"));
+    requests.Reset();
+    assert(answered(0, false, "", "") && requests.GetAnswer().phase == Answer::IDLE);
+}
+
 // Until the takeover the policy has every joint, so a cancel ends the task at once.
 void TestCancelBeforeTakeover(Scene *scene) {
     constexpr int kLeftRoll = 15;
@@ -515,6 +571,7 @@ int main(int argc, char **argv) {
     TestRejectsUnsuitableScene(&scene);
     TestTakeover(&scene);
     TestCancelAndRepeat(&scene);
+    TestRequests(&scene);
     TestCancelBeforeTakeover(&scene);
     TestArmGains(&scene);
     TestSwingingArmsSettleFirst(&scene);
