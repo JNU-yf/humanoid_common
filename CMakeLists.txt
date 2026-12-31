@@ -475,6 +475,12 @@ install(FILES clients/android/app/build/outputs/operator/SpacemiT-Operator.meta
     DESTINATION share/humanoid_common/operator_web/downloads OPTIONAL)
 install(SCRIPT clients/android/tools/attach_update.cmake)
 
+# 放在后端判断之外，没有找到任何后端时也要报错
+if(HUMANOID_ENABLE_VISUAL_GRASP AND NOT (HUMANOID_ENABLE_PERCEPTION AND BUILD_MUJOCO_BACKEND AND _x86))
+    message(FATAL_ERROR
+        "HUMANOID_ENABLE_VISUAL_GRASP needs HUMANOID_ENABLE_PERCEPTION, the MuJoCo backend and an x86 host")
+endif()
+
 # driver_runtime（按 YAML 选择已编译的 MuJoCo / whole_body backend）
 if(BUILD_MUJOCO_BACKEND OR BUILD_WHOLE_BODY_BACKEND)
     set(DRIVER_RUNTIME_SOURCES
@@ -527,10 +533,6 @@ if(BUILD_MUJOCO_BACKEND OR BUILD_WHOLE_BODY_BACKEND)
         target_compile_definitions(driver_runtime PRIVATE HAS_SIM_DEPTH)
     endif()
     if(HUMANOID_ENABLE_VISUAL_GRASP)
-        if(NOT (HUMANOID_ENABLE_PERCEPTION AND BUILD_MUJOCO_BACKEND AND _x86))
-            message(FATAL_ERROR
-                "HUMANOID_ENABLE_VISUAL_GRASP needs HUMANOID_ENABLE_PERCEPTION, the MuJoCo backend and an x86 host")
-        endif()
         pkg_check_modules(OMPL REQUIRED IMPORTED_TARGET ompl)
         # ompl.pc may export an older -std flag than this project uses.
         get_target_property(_ompl_options PkgConfig::OMPL INTERFACE_COMPILE_OPTIONS)
