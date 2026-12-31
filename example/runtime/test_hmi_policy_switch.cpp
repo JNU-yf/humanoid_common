@@ -93,17 +93,25 @@ public:
         fs::remove_all(directory_, error);
     }
 
-    std::string StatusLine(const std::string &tui) {
-        const std::unique_ptr<std::FILE, int (*)(std::FILE *)> reader(
-            popen((tui + " --connection " + connection_ + " --status").c_str(), "r"), &pclose);
-        Require(reader && fcntl(fileno(reader.get()), F_SETFL, O_NONBLOCK) == 0, "cannot query the status");
-        std::string line;
-        Until([&] {
-            char buffer[512];
-            const ssize_t count = read(fileno(reader.get()), buffer, sizeof(buffer));
-            if (count > 0) line.append(buffer, static_cast<std::size_t>(count));
-            return line.find('\n') != std::string::npos;
-        });
+    std::string StatusLine(const char *tui) {
+        int ends[2];
+        Require(pipe(ends) == 0, "cannot create a pipe");
+        const pid_t query = fork();
+        if (query == 0) {
+            dup2(ends[1], STDOUT_FILENO);
+            close(ends[0]);
+            close(ends[1]);
+            execl(tui, tui, "--connection", connection_.c_str(), "--status", static_cast<char *>(nullptr));
+            _exit(127);
+        }
+        close(ends[1]);
+        const std::unique_ptr<std::FILE, int (*)(std::FILE *)> reader(fdopen(ends[0], "r"), &std::fclose);
+        Require(query > 0 && reader, "cannot query the status");
+        int result = 0;
+        Until([&] { return waitpid(query, &result, WNOHANG) == query; });
+        Require(WIFEXITED(result) && WEXITSTATUS(result) == 0, "the status query failed");
+        char line[512] = "";  // One short line fits in the pipe.
+        Require(std::fgets(line, sizeof(line), reader.get()) != nullptr, "the status query printed nothing");
         return line;
     }
 
