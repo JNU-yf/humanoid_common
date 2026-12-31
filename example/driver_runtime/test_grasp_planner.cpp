@@ -284,6 +284,29 @@ void TestPointRequests(Scene *scene) {
     assert(!failed.valid && failed.failure == "POSE_IK_FAILED");
 }
 
+// The reported error belongs to the returned joints, also when the steps run out.
+void TestInverseKinematicsResidual(Scene *scene) {
+    scene->Stand();
+    ArmKinematics arm(scene->model, "left_grasp_tcp", 14);
+    const auto start = arm.Joints(scene->data);
+    int unfinished = 0;
+    for (double shift : {.05, .3, .6, 2.}) {
+        for (bool constrained : {false, true}) {
+            const auto pose = arm.ToolPose(scene->data, start);
+            auto goal = pose.position;
+            goal[0] += shift;
+            const auto solved = arm.Solve(scene->data, goal, pose.rotation, start, constrained);
+            const auto reached = arm.ToolPose(scene->data, solved.joints).position;
+            const double error = std::hypot(reached[0] - goal[0], reached[1] - goal[1],
+                reached[2] - goal[2]);
+            assert(std::abs(solved.position_error_m - error) < 1e-9);
+            assert(!solved.valid || error < .003);
+            if (!solved.valid) ++unfinished;
+        }
+    }
+    assert(unfinished >= 2);
+}
+
 void TestSnapshotAllowsOnlyNeckMotion(Scene *scene) {
     scene->Stand();
     auto *qpos = scene->data->qpos;
@@ -334,6 +357,7 @@ int main(int argc, char **argv) {
     TestShutdownWhileEnteringWait(scene);
     TestSnapshotAllowsOnlyNeckMotion(&scene);
     TestPointRequests(&scene);
+    TestInverseKinematicsResidual(&scene);
     TestPickupRoute(&scene, true);
     TestPickupRoute(&scene, false);
     TestReturnAlongTheWayOut(&scene, true);

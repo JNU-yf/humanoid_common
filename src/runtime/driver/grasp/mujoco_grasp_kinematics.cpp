@@ -858,7 +858,8 @@ PoseSolution ArmKinematics::Solve(const mjData *data, const std::array<double, 3
     CopyGeometryState(data);
     const Eigen::Map<const Eigen::Vector3d> target(position.data());
     const Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>> desired(rotation.data());
-    for (int it = 0; it < (constrained_step ? 181 : 180); ++it) {
+    constexpr int kMaxSteps = 180;
+    for (int it = 0; it <= kMaxSteps; ++it) {
         Set(out.joints);
         const Eigen::Map<const Eigen::Vector3d> current(scratch_->site_xpos + 3 * site_);
         const Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>> actual(
@@ -872,9 +873,8 @@ PoseSolution ArmKinematics::Solve(const mjData *data, const std::array<double, 3
             out.valid = true;
             return out;
         }
-        // The fallback still takes at most 180 steps. Evaluate its last
-        // issued iterate, rather than returning the preceding residual.
-        if (constrained_step && it == 180) break;
+        // The last pass only evaluates, so the errors belong to the returned joints.
+        if (it == kMaxSteps) break;
         mj_jacSite(model_, scratch_.get(), jp_.data(), jr_.data(), site_);
         Eigen::Matrix<double, 6, 7> jac;
         for (int c = 0; c < 7; ++c)
