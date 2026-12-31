@@ -1079,7 +1079,8 @@ TUI、Web、Android 共用此目录，不需要为机型编写新界面。
     ProxSuite 不在默认路径时，用 `-DGRASP_PROXSUITE_INCLUDE_DIR=<include 目录>` 指定。
   - `camera` 指定 `simulation.mujoco.cameras` 中的相机流名，缺省为 `ego_view`，该项须设 `depth: true`。
     同一路彩色图照常发布，`vla_runtime` 等进程可以同时订阅。
-  - 场景需要头部相机、`sort_*` 物体与托盘、`left_grasp_tcp` / `right_grasp_tcp` 和夹爪指垫，名称不符时启动报错。
+  - 场景需要头部相机、`sort_*` 物体与托盘、`left_grasp_tcp` / `right_grasp_tcp` 和夹爪指垫，
+    名称或上半身执行器的顺序不符时启动报错。
     任务只能使用启动时的场景，同时配置 `simulation.mujoco.scene_files` 会启动报错。
     可用的场景和配置见 `humanoid_linglong` 的 `config/linglong_mujoco_picker.yaml`。
   - `action` 指定响应的动作名，缺省为 `pick_place`，须与 `behavior_manager.driver_tasks` 中登记的名称一致。

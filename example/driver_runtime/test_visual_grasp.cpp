@@ -20,6 +20,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace visual_grasp;  // NOLINT(build/namespaces)
@@ -90,6 +91,17 @@ void TestRejectsUnsuitableScene(Scene *scene) {
     for (int actuator : {12, 14, 21}) {
         assert(with(m->actuator_trnid + 2 * actuator, -1));
         assert(with(m->actuator_trnid + 2 * actuator, m->actuator_trnid[2 * 15]));
+    }
+    // Neighbours that swapped their whole declaration still match their own joint by name.
+    for (int first : {12, 14, 24}) {
+        const auto swap = [&] {
+            std::swap(m->name_actuatoradr[first], m->name_actuatoradr[first + 1]);
+            std::swap(m->actuator_trnid[2 * first], m->actuator_trnid[2 * first + 2]);
+        };
+        swap();
+        const bool rejected = rejects();
+        swap();
+        assert(rejected);
     }
     // Both grippers must drive their own finger.
     assert(with(m->actuator_trnid + 2 * 28, m->actuator_trnid[2 * 29]));

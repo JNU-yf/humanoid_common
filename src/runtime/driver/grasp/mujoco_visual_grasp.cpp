@@ -33,6 +33,14 @@ constexpr int kFirstUpperJoint = kHeadYaw;  // the policy keeps the joints befor
 constexpr int kFirstGripperActuator = kJointCount;
 constexpr std::array<int, 2> kFirstArmJoint = {14, 21};
 constexpr std::array<const char *, 2> kSideName = {"left", "right"};
+// The task uses fixed indices, so the scene has to declare its actuators in this order.
+constexpr std::array<const char *, kJointCount - kFirstUpperJoint> kUpperJointName = {
+    "head_yaw_joint", "head_pitch_joint",
+    "left_shoulder_pitch_joint", "left_shoulder_roll_joint", "left_shoulder_yaw_joint",
+    "left_elbow_joint", "left_wrist_roll_joint", "left_wrist_pitch_joint", "left_wrist_yaw_joint",
+    "right_shoulder_pitch_joint", "right_shoulder_roll_joint", "right_shoulder_yaw_joint",
+    "right_elbow_joint", "right_wrist_roll_joint", "right_wrist_pitch_joint",
+    "right_wrist_yaw_joint"};
 
 constexpr double kMaxTrackingErrorRad = .18;
 constexpr double kPositionToleranceM = .008;  // arrival at a commanded TCP position
@@ -362,12 +370,12 @@ private:
         }
         for (int i = kFirstUpperJoint; i < kJointCount; ++i) {
             const int joint = m->actuator_trnid[2 * i];
-            const char *actuator_name = mj_id2name(m, mjOBJ_ACTUATOR, i);
+            const std::string name = kUpperJointName[i - kFirstUpperJoint];
             Require(m->actuator_trntype[i] == mjTRN_JOINT && joint >= 0 &&
-                m->jnt_type[joint] == mjJNT_HINGE && actuator_name &&
-                mj_name2id(m, mjOBJ_JOINT, actuator_name) == joint &&
-                m->actuator_biastype[i] == mjBIAS_NONE,
-                "upper body actuator " + std::to_string(i) + " must be a motor on its own hinge");
+                m->jnt_type[joint] == mjJNT_HINGE && m->actuator_biastype[i] == mjBIAS_NONE &&
+                mj_name2id(m, mjOBJ_ACTUATOR, name.c_str()) == i &&
+                mj_name2id(m, mjOBJ_JOINT, name.c_str()) == joint,
+                "actuator " + std::to_string(i) + " must be a motor on the hinge " + name);
         }
     }
 
