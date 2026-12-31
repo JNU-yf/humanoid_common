@@ -1073,7 +1073,8 @@ TUI、Web、Android 共用此目录，不需要为机型编写新界面。
   选择动作触发，driver 先等双臂从站立摆动中静止下来，
   再用头部相机找到红、蓝两个方块，左右臂依次抓取并放入各自一侧的托盘（红块对应绿色标记，蓝块对应青色标记），放完后双臂收回，
   头部和双臂平滑交还给策略。触发、取消和适用策略的配置见 `src/behavior_manager/README.md` 的“由 driver 执行的动作”。
-  任务期间头部和双臂由 driver 控制，腿部仍由策略控制，`RobotState.external_joint_mask` 会标出被接管的关节。
+  任务期间头部和双臂由 driver 控制，腿部仍由策略控制，`RobotData.external_joint_mask` 会标出被接管的关节。
+  开始交还时先清除标记，让策略回到自己的参考，目标再平滑过渡到策略的目标。
   - 编译需要 `-DHUMANOID_ENABLE_VISUAL_GRASP=ON`（默认 OFF，仅 x86）、OMPL 和 ProxSuite。
     ProxSuite 不在默认路径时，用 `-DGRASP_PROXSUITE_INCLUDE_DIR=<include 目录>` 指定。
   - `camera` 指定 `simulation.mujoco.cameras` 中的相机流名，缺省为 `ego_view`，该项须设 `depth: true`。

@@ -221,7 +221,7 @@ behavior_manager:
 
 - `policies` 必填，只列已经验证能在手臂被接管时站稳的策略，目前只验证过 `sonic`。操作端只在这些策略下显示该动作。动作名不能与策略自己的动作重复。
 - 动作只在 RL 中启动，要求没有其他动作、策略切换或规划器在运行。请求经 `ControlCmd.task` 发给 driver，driver 用 `RobotData.task` 应答，1 秒内没有应答则拒绝。
-- 运行期间速度指令清零，拒绝其他动作、策略切换、规划器启动和坐下。被 driver 接管的关节由 `external_joint_mask` 标出。
+- 运行期间速度指令清零，拒绝其他动作、策略切换、规划器启动和坐下。被 driver 接管的关节由 `external_joint_mask` 标出，开始交还时即清除，目标随后平滑过渡到策略的目标。
 - 策略应当知道手臂实际在做什么。`sonic` 用 `applied_reference` 把参考换成 driver 下发的目标。其他策略只能从关节反馈看到变化。
 - 取消后怎样收尾由 driver 决定，收尾期间动作仍算运行中。退出 RL 立即结束动作。结果显示 5 秒后恢复为 IDLE。
 

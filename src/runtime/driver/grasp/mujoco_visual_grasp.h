@@ -58,7 +58,9 @@ public:
     // Running() ends when the policy has every joint again.
     bool Running() const;
     // Joints that the policy should treat as held. Empty during HAND_BACK already, so
-    // that its reference returns to its own motion while the targets still fade.
+    // that its reference returns to its own motion while the targets still fade. The
+    // fading targets contain the output of the policy. As its reference they would feed
+    // that output back, and the arms start to swing.
     std::uint64_t TakeoverMask() const;
     const Status &GetStatus() const;
     // Left and right gripper targets while the task holds the joints, otherwise empty.
