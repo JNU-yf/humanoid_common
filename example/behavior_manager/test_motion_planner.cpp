@@ -500,6 +500,23 @@ void TestFailures() {
     std::cout << "planner failures: PASS" << std::endl;
 }
 
+// Robot configurations list brain planners in every build, so the types must exist without brain support as well.
+void TestBrainPlannerTypes() {
+    for (const char *type : {"brain", "latent_stream"}) {
+        const auto *entry = FindPlannerType(type);
+        Require(entry && entry->category == Category::REALTIME && entry->default_reference,
+            "a configuration with a brain planner must load in every build");
+#ifndef HAS_BRAIN_PLANNER
+        Tracker tracker(MakeHost({MakePlanner("remote", type)}));
+        tracker.Start("remote");
+        Require(tracker.UntilPhase(Phase::FAILED) && tracker.status().request_accepted &&
+            Contains(tracker.status().detail, "HUMANOID_ENABLE_BRAIN") && !tracker.host.Engaged() &&
+            !tracker.host.Output(), "starting a planner that was not built must report the build option");
+#endif
+    }
+    std::cout << "brain planner types: PASS" << std::endl;
+}
+
 void TestSupersededStart() {
     for (bool old_start_fails : {false, true}) {
         auto &script = GetScript();
@@ -1221,6 +1238,7 @@ int main() {
         TestBackgroundLoad();
         TestSupersededStart();
         TestFailures();
+        TestBrainPlannerTypes();
         TestStopTimeout();
         TestPreloadAndAutoStart();
         TestChoicePlanner();

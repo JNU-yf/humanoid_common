@@ -27,6 +27,9 @@ using History = std::deque<brain_link::RobotStateSample>;
 struct Prediction {
     double observation_time;
     motion_reference::Reference reference;
+    // Set instead of a reference: this run ends normally and the planner shows the reason.
+    // Return it for every new state until Reset(), because a single message can be lost.
+    std::string finish_reason{};
 };
 
 struct Statistics {

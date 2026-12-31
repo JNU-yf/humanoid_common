@@ -148,17 +148,22 @@ struct Session::Impl {
         return {};
     }
 
-    void Reject(const brain_link::RobotStateSample &sample, const std::string &reason) {
-        Warn(warned_model, reason);
+    void SendReason(const brain_link::RobotStateSample &sample, const std::string &reason, bool finished) {
         brain_link::ActionChunk reply;
         reply.session = sample.session;
         reply.clock = sample.clock;
         reply.sequence = ++sequence;
         reply.instruction_sequence = sample.instruction_sequence;
         reply.observation_time = sample.time;
-        reply.rejection = reason.size() <= 1024 ? reason : "incompatible reference configuration";
+        reply.rejection = reason;
+        reply.finished = finished;
         brain_link::Encode(reply, packet);
         actions->Send(packet.data(), packet.size());
+    }
+
+    void Reject(const brain_link::RobotStateSample &sample, const std::string &reason) {
+        Warn(warned_model, reason);
+        SendReason(sample, reason.size() <= 1024 ? reason : "incompatible reference configuration", false);
     }
 
     void ReceiveStates(int wait_ms) {
@@ -206,6 +211,12 @@ struct Session::Impl {
             if (!latest.active || (replied && Seconds(now - last_reply_at) < config.request_gap_s)) return;
             auto prediction = source->Predict(history);
             if (!prediction) return;
+            if (!prediction->finish_reason.empty()) {
+                SendReason(latest, prediction->finish_reason, true);
+                replied = true;
+                last_reply_at = Clock::now();
+                return;
+            }
             if (prediction->reference.Type() != &schema) {
                 ++stats.failures;
                 Reject(latest, "brain output differs from configured reference_type " + schema.id);

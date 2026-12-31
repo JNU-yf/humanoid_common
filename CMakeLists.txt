@@ -43,7 +43,8 @@ find_package(nlohmann_json 3.7 REQUIRED)
 # 规划器和大脑共享参考格式，关闭大脑时跟踪策略仍需使用。
 add_library(humanoid_motion_reference SHARED
     src/behavior_manager/motion_planner/reference/registry.cpp
-    src/behavior_manager/motion_planner/reference/latent.cpp)
+    src/behavior_manager/motion_planner/reference/latent.cpp
+    src/behavior_manager/motion_planner/reference/smpl_window.cpp)
 target_include_directories(humanoid_motion_reference PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/behavior_manager>)
 target_link_libraries(humanoid_motion_reference PUBLIC nlohmann_json::nlohmann_json)
@@ -331,6 +332,9 @@ if(BUILD_RL)
         # 规划器类型 brain：与大脑进程交换机器人状态和动作段
         target_sources(behavior_manager PRIVATE src/behavior_manager/motion_planner/brain_planner.cpp)
         target_link_libraries(behavior_manager PRIVATE humanoid_brain_link)
+    else()
+        # 只登记类型名：列出大脑规划器的配置照常加载，启动它时报告原因
+        target_sources(behavior_manager PRIVATE src/behavior_manager/motion_planner/brain_planner_unavailable.cpp)
     endif()
     target_include_directories(behavior_manager
         PUBLIC
@@ -539,6 +543,26 @@ if(HUMANOID_ENABLE_BRAIN)
     target_link_libraries(brain_session PUBLIC humanoid_brain_link robot_base)
     add_library(brain_main OBJECT src/runtime/brain/brain_runtime.cpp)
     target_link_libraries(brain_main PUBLIC brain_session)
+endif()
+
+# Whole-body teleoperation from a PICO headset. The vendor SDK is loaded at run time.
+if(HUMANOID_ENABLE_BRAIN)
+    # Include the registration TU in the executable even when no factory symbol is referenced.
+    add_library(pico_bridge OBJECT
+        src/brain_service/pico/body_tracker.cpp
+        src/brain_service/pico/pico_bridge.cpp
+        src/brain_service/pico/pico_input.cpp
+        src/brain_service/pico/pico_sdk.cpp
+        src/brain_service/pico/pico_tcp.cpp
+        src/brain_service/pico/pico_trace.cpp
+        src/brain_service/pico/smpl_skeleton.cpp
+        src/brain_service/pico/stride_assist.cpp)
+    target_include_directories(pico_bridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/brain_service/pico)
+    target_link_libraries(pico_bridge PUBLIC brain_session robot_base humanoid_brain_link
+        Eigen3::Eigen nlohmann_json::nlohmann_json Threads::Threads ${CMAKE_DL_LIBS})
+    add_executable(pico_runtime)
+    target_link_libraries(pico_runtime PRIVATE brain_main pico_bridge)
+    install(TARGETS pico_runtime RUNTIME DESTINATION bin)
 endif()
 
 # VLA adds RGB and action replay to the generic entry point.
@@ -750,6 +774,15 @@ if(BUILD_TESTS)
         add_test(NAME clock_anchor_server COMMAND test_clock_anchor_server)
         set_tests_properties(clock_anchor_server PROPERTIES TIMEOUT 5)
     endif()
+    if(HUMANOID_ENABLE_BRAIN)
+        add_library(fake_pxrea_sdk MODULE example/runtime/fake_pxrea_sdk.cpp)
+        target_include_directories(fake_pxrea_sdk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/brain_service/pico)
+        add_executable(test_pico_input example/runtime/test_pico_input.cpp)
+        target_link_libraries(test_pico_input PRIVATE pico_bridge)
+        target_compile_definitions(test_pico_input PRIVATE FAKE_PXREA_SDK="$<TARGET_FILE:fake_pxrea_sdk>")
+        add_dependencies(test_pico_input fake_pxrea_sdk)
+        add_test(NAME pico_input COMMAND test_pico_input)
+    endif()
     find_program(OPERATOR_NODE_EXECUTABLE node)
     if(OPERATOR_NODE_EXECUTABLE)
         add_test(NAME operator_web COMMAND ${OPERATOR_NODE_EXECUTABLE}
@@ -904,6 +937,7 @@ if(BUILD_RL)
         add_test(NAME motion_planner COMMAND test_motion_planner)
         set_tests_properties(motion_planner PROPERTIES TIMEOUT 60)
         if(HUMANOID_ENABLE_BRAIN)
+            target_compile_definitions(test_motion_planner PRIVATE HAS_BRAIN_PLANNER)
             add_executable(test_brain_planner example/behavior_manager/test_brain_planner.cpp)
             target_include_directories(test_brain_planner PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -919,6 +953,14 @@ if(BUILD_RL)
                 behavior_manager brain_session robot_base Eigen3::Eigen ${RL_LIB} Threads::Threads)
             add_test(NAME reference_extension COMMAND test_reference_extension)
             set_tests_properties(reference_extension PROPERTIES TIMEOUT 30)
+            add_executable(test_pico_bridge example/runtime/test_pico_bridge.cpp)
+            target_include_directories(test_pico_bridge PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/behavior_manager ${RL_INCLUDE_DIR})
+            target_link_libraries(test_pico_bridge PRIVATE behavior_manager pico_bridge ${RL_LIB})
+            target_compile_definitions(test_pico_bridge PRIVATE FAKE_PXREA_SDK="$<TARGET_FILE:fake_pxrea_sdk>")
+            add_dependencies(test_pico_bridge fake_pxrea_sdk)
+            add_test(NAME pico_bridge COMMAND test_pico_bridge)
+            set_tests_properties(pico_bridge PROPERTIES TIMEOUT 60)
         endif()
         add_executable(test_supermimic example/behavior_manager/test_supermimic.cpp)
         target_include_directories(test_supermimic PRIVATE

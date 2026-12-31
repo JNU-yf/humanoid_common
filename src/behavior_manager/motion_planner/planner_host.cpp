@@ -506,6 +506,13 @@ private:
             const PlannerInput input{robot, releasing_ ? MotionCommand{} : limited, time_s_,
                 playback, argument_, argument_sequence_, releasing_};
             planner->Update(input);
+            if (const std::string reason = planner->Finished(); !reason.empty()) {
+                status_.detail = reason;
+                runtime_logging::Log(runtime_logging::Level::kInfo,
+                    "motion planner " + config.name + " finished: " + reason, false);
+                Release();
+                return;
+            }
             auto output = planner->Output();
             // A stream can withdraw a reference while remaining available for instructions.
             if (!output && output_ && !output_->reference.Empty()) {

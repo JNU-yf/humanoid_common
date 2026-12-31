@@ -47,6 +47,7 @@ void CheckAction(const ActionChunk &chunk) {
             throw std::runtime_error("invalid brain rejection");
         return;
     }
+    if (chunk.finished) throw std::runtime_error("a finished brain run needs a reason");
     const auto error = chunk.reference.Validate();
     if (!error.empty()) throw std::runtime_error(error);
 }
@@ -163,6 +164,7 @@ void Encode(const ActionChunk &chunk, std::vector<unsigned char> &packet) {
     };
     if (!chunk.rejection.empty()) {
         header["rejection"] = chunk.rejection;
+        if (chunk.finished) header["finished"] = true;
         framing::Begin(header, 0, packet);
         return;
     }
@@ -191,6 +193,7 @@ ActionChunk DecodeActionChunk(const void *data, std::size_t size) {
     chunk.instruction_sequence = header.at("instruction_sequence").get<uint64_t>();
     chunk.observation_time = header.at("observation_time").get<double>();
     chunk.inference_ms = header.at("inference_ms").get<double>();
+    chunk.finished = header.value("finished", false);
     if (parsed.payload_bytes > kMaxPayload) throw std::runtime_error("reference payload exceeds limit");
     if (header.contains("rejection")) {
         chunk.rejection = header.at("rejection").get<std::string>();

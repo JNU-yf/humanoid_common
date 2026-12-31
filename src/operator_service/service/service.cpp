@@ -118,10 +118,13 @@ double Advance(double value, double target, double acceleration, double decelera
     return value + std::clamp(target - value, -rate * dt, rate * dt);
 }
 std::vector<Action> LoadActions(const robot_base::YamlFile &yaml, const std::string &catalog) {
+    const auto planners = runtime_config::LoadActionPlanners(yaml, catalog);
     std::vector<Action> actions;
     for (const auto &key :
         yaml.Read<std::vector<std::string>>(catalog + ".action_names").value_or(std::vector<std::string>{})) {
-        actions.push_back({key, yaml.Read<std::string>(catalog + ".actions." + key + ".display_name").value_or(key)});
+        const auto planner = planners.find(key);
+        actions.push_back({key, yaml.Read<std::string>(catalog + ".actions." + key + ".display_name").value_or(key),
+            planner == planners.end() ? "" : planner->second});
     }
     return actions;
 }
@@ -470,6 +473,19 @@ Config LoadConfig(const std::string &path) {
             c.planner_environments[entry.name] = entry.environments;
             p.planners.push_back(std::move(planner));
         }
+        // Policies sharing a catalog offer a planner action only when they accept the planner,
+        // and only in the environments in which both are enabled.
+        p.actions.erase(std::remove_if(p.actions.begin(), p.actions.end(), [&](const Action &a) {
+            return !a.planner.empty() && std::none_of(p.planners.begin(), p.planners.end(),
+                [&](const Planner &planner) { return planner.name == a.planner; });
+        }), p.actions.end());
+        for (const auto &action : p.actions) {
+            if (action.planner.empty()) continue;
+            const auto &planner = c.planner_environments[action.planner];
+            auto &allowed = c.action_environments[name][action.key];
+            allowed.simulation = allowed.simulation && planner.simulation;
+            allowed.real = allowed.real && planner.real;
+        }
         p.auto_planner = yaml.Read<std::string>(base + ".policy_adapter.auto_planner").value_or("");
         c.policies.push_back(p);
     }
@@ -570,6 +586,22 @@ const Planner *Service::ActivePlanner(const std::string &name) const {
     const auto it = std::find_if(policy->planners.begin(), policy->planners.end(),
         [&](const Planner &p) { return p.name == name; });
     return it == policy->planners.end() ? nullptr : &*it;
+}
+const Action *Service::PlannerAction(const std::string &op, const Json &args) const {
+    const auto *policy = ActivePolicy();
+    const auto &planner = status_.planner;
+    const bool engaged = Engaged(planner.phase);
+    // While a planner holds the reference, starting its action again is refused like any other action.
+    const bool start = op == "interaction" && !engaged;
+    // Cancel also clears a failed planner, which no longer holds the reference, unless an action plays.
+    const bool cancel = op == "cancel" && !Busy(status_.interaction.phase) &&
+        (engaged || planner.phase == robot_base::PlannerStatus::Phase::FAILED);
+    if (!policy || !(start || cancel)) return nullptr;
+    const auto key = start ? args.value("action", "") : std::string();
+    const auto it = std::find_if(policy->actions.begin(), policy->actions.end(), [&](const Action &a) {
+        return !a.planner.empty() && (start ? a.key == key : a.planner == planner.planner);
+    });
+    return it == policy->actions.end() ? nullptr : &*it;
 }
 bool Service::PlannerEnabled(const std::string &planner) const {
     const auto it = config_.planner_environments.find(planner);
@@ -827,10 +859,10 @@ void Service::ClearInput(const std::string &reason, bool immediate) {
         command_.interaction.action.clear();
     }
     ObserveMotion();
-    // A zero velocity cannot cancel a text instruction or an offline motion.
+    // A zero velocity cannot cancel a text instruction, an offline motion or teleoperation.
     // Only velocity-driven planners may keep running after the owner leaves.
     const auto *planner = ActivePlanner(status_.planner.planner);
-    if (planner && (planner->category == "offline" || planner->instruction_mode) && Engaged(status_.planner.phase) &&
+    if (planner && !planner->VelocityDriven() && Engaged(status_.planner.phase) &&
         command_.planner.operation != robot_base::PlannerRequest::Operation::STOP) {
         command_.planner.StopAfter(status_.planner.sequence);
     }
@@ -1332,8 +1364,8 @@ Json Service::Handle(uint64_t session, const Json &request) {
         if (it == sessions_.end() || id == 0 || id > 9007199254740991ULL || id <= it->second.last_id)
             return fail("bad_request", "invalid or replayed request id");
         it->second.last_id = id;
-        const auto op = request.at("op").get<std::string>();
-        const auto args = request.value("args", Json::object());
+        auto op = request.at("op").get<std::string>();
+        auto args = request.value("args", Json::object());
         if (!args.is_object()) return fail("bad_request", "args must be an object");
         if (op == "hello") {
             if (it->second.authenticated) return fail("bad_request", "already authenticated");
@@ -1602,6 +1634,19 @@ Json Service::Handle(uint64_t session, const Json &request) {
         if (fault_.latched && !priority && op != "ack") return fail("fault", "fault is latched");
         if (restarting_ && !(op == "state" && target == "POWER_OFF"))
             return fail("busy", "simulation is restarting");
+        const auto *planner_action = PlannerAction(op, args);
+        if (planner_action && automatic) {
+            // Only an operator hands the robot to a planner; other cancels keep their meaning.
+            if (op == "interaction") return fail("unavailable", "action is not enabled for voice");
+        } else if (planner_action) {
+            // Listed with the motion files, but its planner is started and stopped instead.
+            const bool start = op == "interaction";
+            if (start && !ActionEnabled(status_.active_policy, planner_action->key))
+                return fail("unavailable", EnvironmentMessage("action " + planner_action->key));
+            op = start ? "planner" : "planner_stop";
+            args = Json::object();
+            if (start) args["name"] = planner_action->planner;
+        }
         if (op == "startup") {
             const auto choice = args.value("mode", "");
             if (choice != "seated" && choice != "suspended") return fail("bad_request", "invalid startup mode");

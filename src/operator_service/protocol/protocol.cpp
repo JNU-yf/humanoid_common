@@ -36,8 +36,10 @@ Json Encode(const Planner &p) {
 }
 Json Encode(const Policy &p) {
     Json actions = Json::array();
-    for (const auto &a : p.actions)
+    for (const auto &a : p.actions) {
         actions.push_back({{"key", a.key}, {"display_name", a.display_name}});
+        if (!a.planner.empty()) actions.back()["planner"] = a.planner;
+    }
     Json planners = Json::array();
     for (const auto &planner : p.planners) planners.push_back(Encode(planner));
     Json result = {{"name", p.name}, {"manual_reference", p.manual_reference}, {"minimum", Encode(p.minimum)},
@@ -178,7 +180,7 @@ Policy DecodePolicy(const Json &v) {
     if (teleop.contains("slow_limits")) p.slow_limits = ReadVelocity(teleop.at("slow_limits"));
     if (teleop.contains("fast_limits")) p.fast_limits = ReadVelocity(teleop.at("fast_limits"));
     for (const auto &a : v.at("actions"))
-        p.actions.push_back({a.at("key"), a.at("display_name")});
+        p.actions.push_back({a.at("key"), a.at("display_name"), a.value("planner", "")});
     for (const auto &entry : v.value("planners", Json::array())) {
         Planner planner;
         planner.name = entry.at("name");

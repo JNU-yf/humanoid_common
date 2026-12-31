@@ -9,7 +9,7 @@
 - `transport` — 跨进程通信（UDP / SHM / DDS 可切换）
 - [`perception`](src/perception/README.md) — 按机器人状态时间订阅深度图与地形高度图
 - `operator_service` — 终端、App、网页和手柄的操作请求、控制权与结果确认
-- [`brain_service`](#大脑进程vla_runtime) — 大脑会话、与控制进程的通信和 VLA 算法接入
+- [`brain_service`](#大脑进程vla_runtime) — 大脑会话、与控制进程的通信，VLA 算法和 [PICO 全身遥操](#pico-全身遥操pico_runtime)接入
 
 所有机型（如灵龙、G1、天工）共用本模块的二进制，机型差异由各机型仓库的 `config/<robot>.yaml` 描述。
 
@@ -25,6 +25,7 @@
 - 策略、动作和规划器可按运行环境（仿真 / 实机）分别启用
 - 跟踪类策略（SONIC、SuperMimic）的参考动作规划器框架：机型 YAML 登记，操作端启动和停止
 - 可选的大脑进程 `vla_runtime`：订阅相机流和机器人状态，运行视觉-语言-动作模型，经规划器框架驱动跟踪策略
+- 可选的遥操进程 `pico_runtime`：读取 PICO 头显的全身追踪，经规划器框架让 SONIC 跟随操作者的全身动作
 - 可选离线音频播报，以及运行日志和故障前后数据采集
 - x86_64 与 riscv64（K3 板卡）双平台编译
 
@@ -183,6 +184,7 @@ PR 档含 `humanoid-common-functional`（前三个公共模块跑通离线流程
 
 可选的大脑进程 `vla_runtime` 不在这条链路上：它订阅 driver 的相机流和 control 侧规划器
 发布的机器人状态，把模型输出的动作段发回规划器，见[大脑进程](#大脑进程vla_runtime)。
+`pico_runtime` 以同样的方式接入，输入是头显的全身追踪，见[PICO 全身遥操](#pico-全身遥操pico_runtime)。
 
 ### Driver backend
 
@@ -704,6 +706,98 @@ vla_runtime <config.yaml> --replay chunks.npz --replay-latency 400   # 回放记
 - 每发布一段在 `vla_chunks.csv` 记录帧时间、配对的状态时间、推理耗时和步数；推理失败
   记录警告并等待 `request_gap` 后继续。
 
+### PICO 全身遥操（pico_runtime）
+
+`pico_runtime` 是[大脑进程](#大脑进程vla_runtime)的另一个算法，源码在
+[`brain_service/pico`](src/brain_service/pico)。它把 PICO 头显的全身追踪整理成
+[人体姿态窗口](src/behavior_manager/motion_planner/README.md#人体姿态窗口) `smpl_window/v1`，
+经 `brain` 规划器交给 SONIC 编码器的 SMPL 分支，机器人跟随操作者的全身动作，不需要先重定向。
+构建由 `HUMANOID_ENABLE_BRAIN` 控制，不依赖感知模块。
+
+```text
+PICO 头显 ─┬─ TCP 63901（--listen）─────────────────┐
+           └─ XRoboToolkit 服务 ─ 厂商 SDK（默认）─┴──► pico_runtime
+                                                                  │  ▲
+                                                     人体姿态窗口 │  │ 机器人状态
+                                                                  ▼  │
+driver_runtime ◄──► control_runtime ─ StateRL ─ SONIC ◄──── brain 规划器
+```
+
+| 环节 | 处理 |
+| --- | --- |
+| 接收 | 头部、两个手柄和 24 个身体关节都在追踪中的帧才使用，其余的帧丢弃并在日志中说明原因 |
+| 滤波和对时 | 关节朝向和盆骨位置做一欧元滤波；头显时钟换算到本机时钟，去掉网络到达的抖动 |
+| 骨架 | 用关节朝向和 SMPL 静止骨架重建关节位置，与操作者的身高和肢长无关 |
+| 标定 | 操作者站直半秒后开始跟踪，以当时的朝向为正前方，对应机器人当时的朝向。重新启动规划器、头显重连或明确报告追踪丢失后重新标定。重复的设备上线通知不影响标定 |
+| 取窗口 | 每收到一条机器人状态取一个窗口，最新一帧滞后 20 ms |
+| 中断 | 头显报告追踪丢失、应用不在前台或断开时立即停止发布；没有收到新数据或姿态不再变化时，100 ms 后停止。规划器随后按 `hold_timeout` 退出 |
+| 步幅 | 可选。后退和侧移时按 `stride_gain` 放大脚步，站立和前进不受影响 |
+| 停止 | 操作者同时按下两个手柄的 A、B、X、Y 时结束本轮遥操，机器人回到 SONIC 的待命站立 |
+
+```yaml
+brain_runtime:
+  source: pico
+  planner: pico_teleop    # 对应 motion_planners.pico_teleop，可选
+pico_runtime:
+  reference_type: smpl_window/v1
+  state_endpoint: "tcp://127.0.0.1:5585"   # 规划器发布机器人状态的地址（连接）
+  action_endpoint: "tcp://*:5586"          # 窗口发布地址（绑定）
+  request_gap: 0          # 两次发布的最短间隔 (s)，默认 0，即每条机器人状态一个窗口
+  state_timeout: 1.0      # 多久没有新状态就停止发布 (s)，默认 1.0
+  stride_gain:            # 步幅的额外比例，0 到 1，默认 0
+    back: 0.3             # 后退时的前后方向
+    side: 0.5             # 侧移时的左右方向
+  # sdk_library: /path/to/libPXREARobotSDK.so   # 厂商 SDK，默认在系统库路径和 XRoboToolkit 的安装目录中查找
+  # device: "..."         # 头显序列号，连接多台时必填
+```
+
+control 侧在 `motion_planners` 登记一个 `reference_type` 为 `smpl_window/v1` 的 `brain` 规划器，
+并写入 SONIC 策略的 `policy_adapter.planners`：
+
+```yaml
+motion_planners:
+  pico_teleop:
+    display_name: PICO 全身遥操
+    type: brain
+    reference_type: smpl_window/v1
+    category: realtime
+    instruction: follow                       # 必填：从操作端启动时不带指令。pico_runtime 不使用内容
+    state_endpoint: "tcp://*:5585"            # 与 pico_runtime 的同名地址对应，这里绑定
+    action_endpoint: "tcp://127.0.0.1:5586"   # 这里连接；pico_runtime 在另一台机器上时改成它的 IP
+    first_chunk_timeout: 30                   # 留给操作员站好的时间 (s)
+    hold_timeout: 0.1                         # 窗口中断多久后退出 (s)
+```
+
+要让操作员从交互动作列表启动它，再在该策略的动作目录中
+加一个[由规划器执行的动作](src/behavior_manager/motion_planner/README.md#由规划器执行的动作)。
+
+```bash
+pico_runtime <config.yaml>                                   # 连接厂商服务
+pico_runtime <config.yaml> --listen LOCAL_IP --peer PICO_IP  # 直接接收一台头显
+pico_runtime <config.yaml> --trace session.jsonl             # 同时录制收到的帧和发布的窗口
+pico_runtime <config.yaml> --replay session.jsonl            # 不连头显，回放录制
+```
+
+- `--listen` 指定运行此进程的 PC 或 K3 的本机 IPv4。没有头显连接时，每 5 秒向 UDP 29888 通告一次这个地址，
+  头显应用会弹窗列出，点选后连接。没有弹窗时，在应用的 Network 栏点 `Enter` 手动填写。
+  直连接收端随 `pico_bridge` 编入 `pico_runtime`，无需额外动态库、Qt 或 gRPC。
+  使用 TCP 63901，不接受通配地址。请先关闭占用该端口的厂商服务。用于实机时务必加 `--peer`。
+- `--peer` 可限制直连来源 IPv4，建议填写头显地址，此时也只向它通告。省略则向本机所在子网广播，允许任意来源连接。
+  IP 和序列号仅作筛选，协议没有认证或加密，只在可信网络使用。
+  直连一次只允许一台头显，断开后可重连。不能与 `--replay`、`--sdk` 或 YAML 的 `sdk_library` 同用。
+- `--sdk` 和 `--device` 覆盖 YAML 中的 SDK 路径和设备序列号。`--device` 也适用于直连。
+- 厂商的 PXREA SDK 在运行时加载，编译和回放都不需要它。SDK 随 XRoboToolkit 安装，
+  受厂商条款约束，本仓库不分发。服务同一时间只接受一个订阅程序。
+- 四个键按一下即生效，松开后不会自动恢复，重新启动规划器才继续跟踪。启动时四个键仍按着，本轮会立即结束。
+  手柄失去追踪时四键仍然有效。按键随追踪数据传来，头显断线或应用不在前台时传不到，规划器按 `hold_timeout` 退出。
+  它只结束遥操，不是急停。录制不含按键，回放时不会触发。
+- 头显应用上报手柄的 `isTracked` 和 `trackingState` 时，任一手柄丢失追踪就停止发布。已发布的几版应用不上报
+  这两个字段，此时手柄数据照常接受，但看不出手柄是否丢失。手柄位姿只用于录制，不参与机器人动作。
+- `--replay` 只用于仿真，机器人状态不是仿真时钟就不发布。
+- `--replay` 按原来的节奏播放。只有规划器运行时才录制，间隔 200 ms 以上的帧属于两次运行。规划器每次启动
+  只播放其中一次，中途停止后再启动会重播这一次，播完最后一次后进程退出。
+- `--trace` 不覆盖已有文件。队列写满时丢弃并计数，最后一行 `trace_summary` 给出写入和丢弃的数量。
+
 ### 策略链调度（prerequisite chain）
 
 某些 RL 策略需要先经过另一策略热身才能稳定运行（典型：`dance` / `kungfu` 必须先用 LocoMode `stand` 站稳并预热 LSTM，否则从 PD 锁位的 ZERO 直接切动态动作会摔）。在 yaml 中给目标策略加可选 `prerequisite` 子节点即可：
@@ -885,6 +979,9 @@ rl_policy:
           future_frames: 10
           future_step: 5
 ```
+
+动作也可以不给 `file`，改用 `planner: <规划器名>` 交给规划器执行，规则见
+[由规划器执行的动作](src/behavior_manager/motion_planner/README.md#由规划器执行的动作)。
 
 策略若配置
 `zero_target_pos`，ZERO 阶段先过渡到参考动作起始姿态。非循环动作播放完成后

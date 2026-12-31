@@ -22,6 +22,7 @@
 #include "brain_link.h"
 #include "message_framing.h"
 #include "motion_planner/reference/latent.h"
+#include "motion_planner/reference/smpl_window.h"
 #include "rgb/camera_stream.h"
 #include "zmq_channel.h"
 
@@ -218,12 +219,30 @@ void ActionChunkTest() {
     rejection.reference = {};
     brain_link::Encode(rejection, packet);
     const auto error = brain_link::DecodeActionChunk(packet.data(), packet.size());
-    Require(error.reference.Empty() && error.rejection == rejection.rejection &&
+    Require(error.reference.Empty() && error.rejection == rejection.rejection && !error.finished &&
         error.instruction_sequence == chunk.instruction_sequence && error.session == chunk.session,
         "session-scoped rejection round trip");
     packet.push_back(1);
     Require(Throws([&] { brain_link::DecodeActionChunk(packet.data(), packet.size()); }),
         "an error must reject extra payload");
+
+    auto end = rejection;
+    end.finished = true;
+    brain_link::Encode(end, packet);
+    const auto finished = brain_link::DecodeActionChunk(packet.data(), packet.size());
+    Require(finished.finished && finished.rejection == end.rejection && finished.reference.Empty() &&
+        finished.session == chunk.session, "normal end round trip");
+    end.rejection.clear();
+    Require(Throws([&] { brain_link::Encode(end, packet); }), "a normal end needs a reason");
+    end.reference = chunk.reference;
+    Require(Throws([&] { brain_link::Encode(end, packet); }), "a reference cannot end the run");
+    auto unexplained = header;
+    unexplained["finished"] = true;
+    cursor = brain_link::framing::Begin(unexplained, 30 * sizeof(float), packet);
+    cursor = brain_link::framing::Put(cursor, data.values.data(), data.values.size());
+    brain_link::framing::Put(cursor, data.aux_target_pos.data(), data.aux_target_pos.size());
+    Require(Throws([&] { brain_link::DecodeActionChunk(packet.data(), packet.size()); }),
+        "a received end needs a reason, too");
 
     const brain_link::ActionChunk body_only = MakeChunk(3, 8, 0);
     brain_link::Encode(body_only, packet);
@@ -258,6 +277,43 @@ void ActionChunkTest() {
     brain_link::Encode(chunk, packet);
     Require(Throws([&] { brain_link::DecodeActionChunk(packet.data(), packet.size() - 4); }),
         "truncated action chunk must be rejected");
+}
+
+void SmplWindowTest() {
+    using motion_reference::SmplWindow;
+    SmplWindow window;
+    for (int i = 0; i < SmplWindow::kPositionValues; ++i) window.joints.push_back(0.001F * static_cast<float>(i));
+    for (int frame = 0; frame < SmplWindow::kFrames; ++frame) {
+        const float half = 0.1F * static_cast<float>(frame);
+        window.root_quat.insert(window.root_quat.end(), {std::cos(half), 0.0F, 0.0F, std::sin(half)});
+    }
+    brain_link::ActionChunk chunk = MakeChunk(1, 1, 0);
+    chunk.reference = motion_reference::Reference::Make(window);
+    std::vector<unsigned char> packet;
+    brain_link::Encode(chunk, packet);
+    Require(packet.size() <= brain_link::ActionChunkMaxBytes(), "human pose window exceeds the declared maximum");
+    const auto decoded = brain_link::DecodeActionChunk(packet.data(), packet.size());
+    const auto &result = decoded.reference.Get<SmplWindow>();
+    Require(decoded.observation_time == chunk.observation_time && result.joints == window.joints &&
+        result.root_quat == window.root_quat, "human pose window round trip");
+    Require(Throws([&] { brain_link::DecodeActionChunk(packet.data(), packet.size() - 4); }),
+        "truncated human pose window must be rejected");
+
+    const auto rejected = [&](const std::function<void(SmplWindow &)> &edit) {
+        SmplWindow bad = window;
+        edit(bad);
+        chunk.reference = motion_reference::Reference::Make(std::move(bad));
+        std::vector<unsigned char> out;
+        return Throws([&] { brain_link::Encode(chunk, out); });
+    };
+    Require(!rejected([](auto &) {}), "an unchanged window must be accepted");
+    Require(rejected([](auto &w) { w.joints.resize(w.joints.size() - 72); }), "window with nine frames of joints");
+    Require(rejected([](auto &w) { w.root_quat.pop_back(); }), "window with an incomplete root orientation");
+    Require(rejected([](auto &w) { w.joints[719] = std::numeric_limits<float>::quiet_NaN(); }),
+        "non-finite human joint position");
+    Require(rejected([](auto &w) { w.root_quat[0] = std::numeric_limits<float>::infinity(); }),
+        "non-finite root orientation");
+    Require(rejected([](auto &w) { w.root_quat[0] = 0.9F; }), "root orientation that is not a unit quaternion");
 }
 
 void ChannelTest() {
@@ -311,6 +367,7 @@ int main() {
     CameraFrameTest();
     RobotStateTest();
     ActionChunkTest();
+    SmplWindowTest();
     ChannelTest();
     std::cout << "brain link: PASS" << std::endl;
     return 0;
