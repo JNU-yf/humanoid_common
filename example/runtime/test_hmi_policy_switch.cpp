@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdio>
 #include <filesystem>  // NOLINT(build/c++17)
 #include <fstream>
 #include <functional>
@@ -90,6 +91,28 @@ public:
         driver_.reset();
         std::error_code error;
         fs::remove_all(directory_, error);
+    }
+
+    std::string StatusLine(const char *tui) {
+        int ends[2];
+        Require(pipe(ends) == 0, "cannot create a pipe");
+        const pid_t query = fork();
+        if (query == 0) {
+            dup2(ends[1], STDOUT_FILENO);
+            close(ends[0]);
+            close(ends[1]);
+            execl(tui, tui, "--connection", connection_.c_str(), "--status", static_cast<char *>(nullptr));
+            _exit(127);
+        }
+        close(ends[1]);
+        const std::unique_ptr<std::FILE, int (*)(std::FILE *)> reader(fdopen(ends[0], "r"), &std::fclose);
+        Require(query > 0 && reader, "cannot query the status");
+        int result = 0;
+        Until([&] { return waitpid(query, &result, WNOHANG) == query; });
+        Require(WIFEXITED(result) && WEXITSTATUS(result) == 0, "the status query failed");
+        char line[512] = "";  // One short line fits in the pipe.
+        Require(std::fgets(line, sizeof(line), reader.get()) != nullptr, "the status query printed nothing");
+        return line;
     }
 
     void Start(const char *binary, const char *tui) {
@@ -251,6 +274,18 @@ void Run(const char *binary, const char *tui) {
     test.Select("missing", "pj\n");
     test.Keys("f");
     test.Until([&] { return test.command.key == -1 && test.command.switch_policy.empty(); });
+
+    // Scripts tell two runs of the same planner apart by the number of the request.
+    Require(test.StatusLine(tui).find("planner") == std::string::npos, "an idle planner is reported");
+    test.status.planner.planner = "walk";
+    test.status.planner.phase = robot_base::PlannerStatus::Phase::WARMING;
+    for (const uint64_t request : {7, 9}) {
+        test.status.planner.sequence = request;
+        for (int i = 0; i < 20; ++i) test.Pump();
+        const std::string line = test.StatusLine(tui);
+        Require(line.find(" planner=walk:WARMING planner_request=" + std::to_string(request)) != std::string::npos,
+            "the status line does not name the planner request: " + line);
+    }
 }
 }  // namespace
 
