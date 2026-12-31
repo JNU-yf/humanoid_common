@@ -786,7 +786,8 @@ private:
             c.source.Observe(frame_.sequence, on_table, c.rgbd.center);
             status_.source_object_ready = c.source.Ready();
             status_.source_object = c.source.Center();
-            if (on_table && !c.opening_preparing) {
+            // The queue must follow this object, otherwise it never counts as placed.
+            if (on_table && sorting_.Current() >= 0 && !c.opening_preparing) {
                 c.target = {c.rgbd.center[0], c.rgbd.center[1], TravelZ()};
                 c.have_target = true;
             }

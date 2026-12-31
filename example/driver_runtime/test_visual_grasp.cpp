@@ -323,6 +323,59 @@ void TestCameraFailure(Scene *scene) {
     }
 }
 
+// Draws the red cube on the table and the marker of its tray, seen from straight above.
+perception::RgbdFrame Drawn(double time, std::uint64_t sequence, int cube_px) {
+    perception::RgbdFrame frame;
+    frame.time = time;
+    frame.sequence = sequence;
+    frame.width = frame.height = 160;
+    frame.rgb.assign(3 * 160 * 160, 0);
+    frame.depth_m.assign(160 * 160, 0.f);
+    constexpr double kCubeDistance = 1.;
+    frame.fx = frame.fy = cube_px * kCubeDistance / .05;
+    frame.cx = frame.cy = 79.5;
+    frame.position = {.4, .1, .95 + kCubeDistance};
+    frame.rotation = {1., 0., 0., 0., 1., 0., 0., 0., 1.};
+    const auto square = [&](int left, int top, int size, int channel, double distance) {
+        for (int v = top; v < top + size; ++v)
+            for (int u = left; u < left + size; ++u) {
+                frame.rgb[3 * (160 * v + u) + channel] = 220;
+                frame.depth_m[160 * v + u] = static_cast<float>(distance);
+            }
+    };
+    square(80 - cube_px / 2, 80 - cube_px / 2, cube_px, 0, kCubeDistance);
+    square(120, 40, 8, 1, kCubeDistance + .05);
+    return frame;
+}
+
+// The arm starts only for an object that the queue has selected. A cube of 36 pixels is
+// found and measured, but it is too small to be selected.
+void TestStartsOnlyForASelectedObject(Scene *scene) {
+    const auto seed = Seed();
+    robot_base::ControlCmd output;
+    for (int cube_px : {6, 10}) {
+        double time = 1.;
+        std::uint64_t sequence = 0;
+        MujocoVisualGrasp grasp(Config{}, scene->model,
+            [&](std::uint64_t, perception::RgbdFrame *frame) {
+                *frame = Drawn(time, ++sequence, cube_px);
+                return true;
+            });
+        assert(grasp.Start(time));
+        for (; time < 6. && grasp.Running(); time += .01) {
+            grasp.Update(time, seed, scene->data, &output);
+            if (grasp.GetStatus().plans_submitted > 0) break;
+        }
+        std::cerr << "cube of " << cube_px << " px: " << PhaseName(grasp.GetStatus().phase)
+                << ", visible " << grasp.GetStatus().target_valid << ", object '"
+                << grasp.GetStatus().task_object << "'\n";
+        assert(grasp.GetStatus().target_valid);
+        const bool selected = grasp.GetStatus().task_object == "sort_object_red";
+        assert(selected == (cube_px == 10));
+        assert((grasp.GetStatus().phase == Phase::OBSERVE) == !selected);
+    }
+}
+
 // Until the takeover the policy has every joint, so a cancel ends the task at once.
 void TestCancelBeforeTakeover(Scene *scene) {
     constexpr int kLeftRoll = 15;
@@ -617,6 +670,7 @@ int main(int argc, char **argv) {
     TestCancelAndRepeat(&scene);
     TestRequests(&scene);
     TestCameraFailure(&scene);
+    TestStartsOnlyForASelectedObject(&scene);
     TestCancelBeforeTakeover(&scene);
     TestArmGains(&scene);
     TestSwingingArmsSettleFirst(&scene);
