@@ -41,7 +41,7 @@ public:
     MujocoVisualGrasp(const MujocoVisualGrasp &) = delete;
     MujocoVisualGrasp &operator=(const MujocoVisualGrasp &) = delete;
 
-    // Ends the task at once, for leaving RL. The last gripper targets stay in force.
+    // Ends the task at once, for leaving RL. The simulator keeps the last gripper targets.
     void Reset();
     // Starts the task from the beginning. False while one is running.
     bool Start(double time);
@@ -60,7 +60,8 @@ public:
     // that its reference returns to its own motion while the targets still fade.
     std::uint64_t TakeoverMask() const;
     const Status &GetStatus() const;
-    // Left and right gripper targets. Empty keeps the targets the simulator has.
+    // Left and right gripper targets while the task holds the joints, otherwise empty.
+    // The targets of the policy then apply, and without any the simulator keeps the last.
     const std::vector<double> &GetAuxiliaryTargetPos() const;
 
 private:

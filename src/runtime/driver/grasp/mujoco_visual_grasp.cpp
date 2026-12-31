@@ -229,6 +229,7 @@ public:
         payload_ = PayloadTorqueLimiter{};
         payload_load_ = PayloadLoadGate{};
         command_.clear();
+        gripper_targets_.clear();
         velocity_ = {};
         plan_id_ = 0;
         stale_plans_ = 0;
@@ -394,10 +395,7 @@ private:
     bool TakeOver(const robot_base::ControlCmd &seed) {
         const auto reject = [this](const char *reason) {
             status_.reason = reason;
-            status_.phase = Phase::ABORT;
-            running_ = false;
-            // Leave the grippers to the simulator rather than inventing a target.
-            gripper_targets_.clear();
+            EndTask(Phase::ABORT);
             return false;
         };
         if (!now_.data || seed.target_pos.size() != kJointCount ||
@@ -1625,8 +1623,14 @@ private:
         for (int i = kFirstUpperJoint; i < kJointCount; ++i)
             command_[i] = stage_.held[i] + stage_.policy_share * (policy[i] - stage_.held[i]);
         if (x < 1.) return;
-        status_.phase = status_.reason.empty() ? Phase::DONE : Phase::ABORT;
+        EndTask(status_.reason.empty() ? Phase::DONE : Phase::ABORT);
+    }
+    // From here on every target comes from the policy. Without one for the grippers,
+    // the simulator keeps them where they are.
+    void EndTask(Phase result) {
+        status_.phase = result;
         command_.clear();
+        gripper_targets_.clear();
         running_ = false;
     }
 

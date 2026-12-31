@@ -132,6 +132,7 @@ void HandsBack(MujocoVisualGrasp *grasp, Scene *scene, const robot_base::Control
     const double begin = *time;
     while (grasp->Running()) {
         assert(grasp->GetStatus().phase == Phase::HAND_BACK && grasp->TakeoverMask() == 0);
+        assert(grasp->GetAuxiliaryTargetPos().size() == 2);
         *time += .01;
         assert(*time - begin < 10.);
         grasp->Update(*time, seed, scene->data, &output);
@@ -142,6 +143,8 @@ void HandsBack(MujocoVisualGrasp *grasp, Scene *scene, const robot_base::Control
     assert(*time - begin > .9);
     assert(output.target_pos == seed.target_pos && output.target_vel == seed.target_vel);
     assert(output.target_torque == seed.target_torque && grasp->TakeoverMask() == 0);
+    // The grippers belong to the policy again as well.
+    assert(grasp->GetAuxiliaryTargetPos().empty());
 }
 
 void TestTakeover(Scene *scene) {
@@ -458,8 +461,12 @@ void TestReentryKeepsThreads(Scene *scene) {
         assert(grasp.Start(entry));
         grasp.Update(entry, Seed(), scene->data, &output);
         assert(grasp.GetStatus().phase == Phase::SETTLE && grasp.TakeoverMask() == kUpperBody);
+        assert(grasp.GetAuxiliaryTargetPos().size() == 2);
         grasp.Update(entry + .5, Seed(robot_base::ControlMode::ZERO), scene->data, &output);
         assert(!grasp.Running() && grasp.GetStatus().phase == Phase::IDLE);
+        // Nor does the task keep the grippers when the robot is back in RL.
+        grasp.Update(entry + .6, Seed(), scene->data, &output);
+        assert(grasp.GetAuxiliaryTargetPos().empty());
         assert(ThreadCount() == threads);
     }
 }
